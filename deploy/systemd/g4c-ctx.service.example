@@ -1,0 +1,45 @@
+[Unit]
+Description=g4c-ctx Telegram text chat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<service-user>
+Group=<service-group>
+WorkingDirectory=/path/to/g4c-ctx
+EnvironmentFile=-/etc/g4c-ctx/g4c-ctx.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME=/var/lib/g4c-ctx
+Environment=STATE_DIR=/var/lib/g4c-ctx
+ExecStartPre=/path/to/venv/bin/python app.py --check
+ExecStart=/path/to/venv/bin/python -u app.py
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+StateDirectory=g4c-ctx
+StateDirectoryMode=0700
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

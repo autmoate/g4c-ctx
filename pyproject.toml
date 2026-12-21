@@ -1,0 +1,13 @@
+[project]
+name = "g4c-ctx"
+version = "0.2.0"
+description = "Minimal local Telegram text chat with Gemma 4 E2B IT"
+requires-python = ">=3.11"
+dependencies = [
+  "python-telegram-bot==22.8",
+  "litert-lm==0.20.1",
+  "tzdata==2026.6",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]

@@ -1,0 +1,218 @@
+import unittest
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+from modules.context import ChatManager, ChatSession, SessionKey
+from modules.telegram_bot import (
+    _command_for_me,
+    _is_addressed,
+    _is_allowed,
+    _split_text,
+    _strip_mention,
+)
+
+
+def user(uid=11, is_bot=False, is_anonymous=False):
+    return SimpleNamespace(
+        id=uid, is_bot=is_bot, is_anonymous=is_anonymous, username="person"
+    )
+
+
+def chat(cid=11, kind="private"):
+    return SimpleNamespace(id=cid, type=kind)
+
+
+def message(text="", reply_to=None, thread_id=None):
+    return SimpleNamespace(
+        text=text,
+        reply_to_message=reply_to,
+        message_thread_id=thread_id,
+        from_user=None,
+    )
+
+
+def update(text="", cid=11, kind="private", uid=11, reply_to=None, is_bot=False):
+    return SimpleNamespace(
+        effective_chat=chat(cid, kind),
+        effective_user=user(uid, is_bot=is_bot),
+        effective_message=message(text, reply_to),
+    )
+
+
+class AccessTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = SimpleNamespace(
+            allowed_user_ids=frozenset({11, 12}),
+            allowed_group_ids=frozenset({-1001}),
+        )
+
+    def test_private_allow_and_deny(self):
+        self.assertTrue(_is_allowed(update(), self.cfg))
+        self.assertFalse(_is_allowed(update(uid=99), self.cfg))
+
+    def test_group_requires_both_user_and_group(self):
+        self.assertTrue(_is_allowed(update(kind="group", cid=-1001), self.cfg))
+        self.assertFalse(_is_allowed(update(kind="group", cid=-1002), self.cfg))
+        self.assertFalse(
+            _is_allowed(update(kind="group", cid=-1001, uid=99), self.cfg)
+        )
+
+    def test_empty_group_list_blocks_groups(self):
+        cfg = SimpleNamespace(
+            allowed_user_ids=frozenset({11}), allowed_group_ids=frozenset()
+        )
+        self.assertFalse(_is_allowed(update(kind="group", cid=-1001), cfg))
+
+    def test_channel_bot_and_anonymous_are_rejected(self):
+        self.assertFalse(_is_allowed(update(kind="channel", cid=-1001), self.cfg))
+        self.assertFalse(_is_allowed(update(is_bot=True), self.cfg))
+        anonymous = update()
+        anonymous.effective_user.is_anonymous = True
+        self.assertFalse(_is_allowed(anonymous, self.cfg))
+
+    def test_group_addressing(self):
+        self.assertTrue(_is_addressed(update(), 5, "helper"))
+        self.assertFalse(
+            _is_addressed(update("Hallo", kind="group", cid=-1001), 5, "helper")
+        )
+        self.assertTrue(
+            _is_addressed(
+                update("@helper was steht an?", kind="group", cid=-1001),
+                5,
+                "helper",
+            )
+        )
+        self.assertTrue(
+            _is_addressed(
+                update("/status", kind="group", cid=-1001), 5, "helper"
+            )
+        )
+        reply = SimpleNamespace(from_user=SimpleNamespace(id=5))
+        self.assertTrue(
+            _is_addressed(
+                update(kind="group", cid=-1001, reply_to=reply), 5, "helper"
+            )
+        )
+
+    def test_mention_strip_and_chunking(self):
+        self.assertEqual(_strip_mention("@helper Termin", "helper"), "Termin")
+        chunks = _split_text("a" * 50, limit=20)
+        self.assertTrue(all(len(chunk) <= 20 for chunk in chunks))
+        self.assertEqual("".join(chunks), "a" * 50)
+
+    def test_commands_for_another_bot_are_ignored(self):
+        self.assertEqual(_command_for_me("/status", "helper"), "/status")
+        self.assertEqual(
+            _command_for_me("/status@helper", "helper"), "/status"
+        )
+        self.assertIsNone(_command_for_me("/status@other", "helper"))
+
+
+class FakeInfo:
+    last_decode_token_count = 3
+
+
+class FakeResponse:
+    def __init__(self, text):
+        self.text = text
+        self.contents = None
+
+
+class FakeConversation:
+    def __init__(self, engine, seed):
+        self.engine = engine
+        self.messages = list(seed)
+        self.closed = False
+
+    def render_message_to_string(self, text):
+        parts = [item["content"] for item in self.messages]
+        return "\n".join(parts + [text])
+
+    def send_message(self, text, **kwargs):
+        self.messages.append({"role": "user", "content": text})
+        answer = self.engine.answers.pop(0)
+        self.messages.append({"role": "assistant", "content": answer})
+        return FakeResponse(answer)
+
+    def get_benchmark_info(self):
+        return FakeInfo()
+
+    def close(self):
+        self.closed = True
+
+
+class FakeEngine:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.conversations = []
+        self.calls = []
+
+    def new_conversation(self, messages=None, *, system_prompt=None, max_output_tokens=None):
+        conversation = FakeConversation(self, messages or [])
+        conversation.system_prompt = system_prompt
+        conversation.max_output_tokens = max_output_tokens
+        self.conversations.append(conversation)
+        return conversation
+
+    def prompt_tokens(self, conversation, text):
+        return len(conversation.render_message_to_string(text).split())
+
+    def close_conversation(self, conversation):
+        conversation.close()
+
+    def send(self, conversation, text, *, max_output_tokens=None):
+        from modules.gemma import Generation
+
+        self.calls.append(text)
+        response = conversation.send_message(text)
+        return Generation(response.text, 3, False)
+
+
+class ContextTests(unittest.TestCase):
+    def setUp(self):
+        self.tz = ZoneInfo("Europe/Berlin")
+        self.when = datetime(2026, 12, 20, 23, 58, tzinfo=self.tz)
+
+    def test_roles_include_previous_assistant_turn(self):
+        engine = FakeEngine(["Erste Antwort", "Zweite Antwort"])
+        session = ChatSession(engine, self.tz, 4096, 320)
+        session.send("Erste Frage", self.when)
+        session.send("Zweite Frage", self.when)
+        self.assertEqual(
+            session.roles, ["user", "assistant", "user", "assistant"]
+        )
+        last = engine.conversations[-1].messages
+        self.assertEqual(last[-3]["role"], "assistant")
+        self.assertIn("Erste Antwort", last[-3]["content"])
+
+    def test_two_chats_share_engine_without_mixing(self):
+        engine = FakeEngine(["A", "B"])
+        manager = ChatManager(engine, self.tz, 4096, 320)
+        one = manager.get(SessionKey(1, 11))
+        two = manager.get(SessionKey(2, 12))
+        one.send("Chat eins", self.when)
+        two.send("Chat zwei", self.when)
+        self.assertEqual(one.roles, ["user", "assistant"])
+        self.assertEqual(two.roles, ["user", "assistant"])
+        self.assertNotEqual(engine.conversations[0].messages, engine.conversations[1].messages)
+
+    def test_reset_rebuilds_empty_context(self):
+        engine = FakeEngine(["Antwort"])
+        session = ChatSession(engine, self.tz, 4096, 320)
+        session.send("Frage", self.when)
+        session.reset()
+        self.assertEqual(session.roles, [])
+        self.assertEqual(engine.conversations[-1].messages, [])
+
+    def test_context_trimming_is_visible(self):
+        engine = FakeEngine(["Antwort eins", "Antwort zwei"])
+        session = ChatSession(engine, self.tz, 25, 2)
+        session.send("eins zwei drei", self.when)
+        result = session.send("vier fünf sechs", self.when)
+        self.assertTrue(result.trimmed)
+        self.assertEqual(session.roles, ["user", "assistant"])
+
+
+if __name__ == "__main__":
+    unittest.main()
