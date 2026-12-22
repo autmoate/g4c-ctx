@@ -287,3 +287,7 @@ bot.log*
 state/
 *.opus
 .deploy-local/
+
+# local calendar summaries
+summary_*.md
+*.md.bak

@@ -1,9 +1,12 @@
 import json
+import tempfile
 import unittest
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from modules.context import ChatManager, ChatSession, SessionKey
+from modules.storage import StateStore
 from modules.summary import (
     PendingTurn,
     SummaryError,
@@ -300,6 +303,88 @@ class SummaryFlowTests(unittest.TestCase):
         one.summary_commit(self.after)
         self.assertEqual(len(one.state.appointments), 1)
         self.assertEqual(two.state.appointments, ())
+        manager.close()
+
+    def test_persisted_state_is_loaded_and_reset_keeps_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            engine = FakeEngine(
+                [
+                    "Notiert.",
+                    payload(
+                        notiz="Werkstatt steht.",
+                        aenderungen=[
+                            change_new(1, "Werkstatt", "2026-12-21", "11:30")
+                        ],
+                    ),
+                ]
+            )
+            key = SessionKey(1, 11)
+            session = ChatSession(
+                engine,
+                self.tz,
+                4096,
+                96,
+                key=key,
+                store=store,
+                title="Kalender von Alice",
+            )
+            session.send("Werkstatt.", self.before, speaker="Alice")
+            session.summary_commit(self.after)
+            path = Path(tmp) / "summaries" / "summary_user_11.md"
+            self.assertTrue(path.exists())
+            self.assertIn("# Kalender von Alice (11)", path.read_text(encoding="utf-8"))
+            self.assertIn("| Alice", path.read_text(encoding="utf-8"))
+            restored = ChatSession(
+                FakeEngine([]),
+                self.tz,
+                4096,
+                96,
+                key=key,
+                store=store,
+                title="Kalender von Alice",
+            )
+            self.assertEqual(restored.state.appointments[0].owner, "Alice")
+            restored.reset()
+            self.assertTrue(path.exists())
+            self.assertEqual(len(restored.state.appointments), 1)
+            restored.deleteall()
+            self.assertFalse(path.exists())
+            self.assertEqual(restored.state.appointments, ())
+            restored.close()
+
+    def test_group_uses_one_shared_state(self):
+        engine = FakeEngine([
+            "A",
+            payload(
+                notiz="Gruppe.",
+                aenderungen=[change_new(1, "Werkstatt", "2026-12-21", "11:30")],
+            ),
+        ])
+        manager = ChatManager(engine, self.tz, 4096, 96)
+        key = SessionKey(-1001, None)
+        first = manager.get(key, "Alice")
+        second = manager.get(key, "Bob")
+        self.assertIs(first, second)
+        first.send("Werkstatt.", self.before, speaker="Alice")
+        first.summary_commit(self.after)
+        self.assertEqual(second.state.appointments[0].owner, "Alice")
+        manager.close()
+
+    def test_scheduler_consolidates_pending_only(self):
+        engine = FakeEngine([
+            "Notiert.",
+            payload(
+                aenderungen=[change_new(1, "Werkstatt", "2026-12-21", "11:30")]
+            ),
+        ])
+        manager = ChatManager(engine, self.tz, 4096, 96)
+        session = manager.get(SessionKey(1, 11), "Alice")
+        self.assertEqual(manager.consolidate_pending(self.after), 0)
+        session.send("Werkstatt.", self.before, speaker="Alice")
+        self.assertEqual(manager.consolidate_pending(self.after), 1)
+        self.assertEqual(session.pending_count, 0)
+        self.assertEqual(len(session.state.appointments), 1)
         manager.close()
 
     def test_fenced_json_is_accepted(self):

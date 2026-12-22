@@ -38,6 +38,28 @@ def parse_ids(raw: str, label: str, *, required: bool = False) -> frozenset[int]
     return frozenset(ids)
 
 
+def parse_labels(raw: str, label: str) -> dict[int, str]:
+    raw = (raw or "").strip()
+    if not raw:
+        return {}
+    labels: dict[int, str] = {}
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        user_raw, sep, name = item.partition(":")
+        if not sep or not user_raw.strip() or not name.strip():
+            raise ConfigError(f"{label} enthält ein ungültiges Label.")
+        try:
+            user_id = int(user_raw.strip())
+        except ValueError as exc:
+            raise ConfigError(f"{label} enthält eine ungültige ID.") from exc
+        if user_id == 0 or user_id in labels:
+            raise ConfigError(f"{label} enthält eine doppelte oder ungültige ID.")
+        labels[user_id] = name.strip()
+    return labels
+
+
 def _positive_int(raw: str, label: str, default: int) -> int:
     if not raw:
         return default
@@ -55,6 +77,7 @@ class Config:
     telegram_token: str
     allowed_user_ids: frozenset[int]
     allowed_group_ids: frozenset[int]
+    user_labels: dict[int, str]
     model_path: Path
     timezone_name: str
     timezone: ZoneInfo
@@ -77,6 +100,13 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         _value(env, "TELEGRAM_ALLOWED_GROUP_IDS", "G4C_ALLOWED_CHAT_IDS"),
         "TELEGRAM_ALLOWED_GROUP_IDS",
     )
+    labels = parse_labels(
+        _value(env, "TELEGRAM_USER_LABELS", "G4C_USER_LABELS"),
+        "TELEGRAM_USER_LABELS",
+    )
+    unknown_labels = set(labels) - set(users)
+    if unknown_labels:
+        raise ConfigError("TELEGRAM_USER_LABELS enthält eine nicht erlaubte ID.")
     model_path = Path(
         _value(env, "GEMMA_MODEL_PATH", default=str(DEFAULT_MODEL))
     ).expanduser()
@@ -102,6 +132,7 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         telegram_token=token,
         allowed_user_ids=users,
         allowed_group_ids=groups,
+        user_labels=labels,
         model_path=model_path,
         timezone_name=timezone_name,
         timezone=timezone,

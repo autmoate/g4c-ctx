@@ -19,15 +19,25 @@ Neuer, testgetriebener Textchat-Stand. Produktsprache Deutsch; Code und IDs engl
 ## Aktueller Stand
 - Nur Telegram-Textchat mit dem originalen Gemma 4 E2B IT.
 - Eine warme Engine pro Prozess; Gespräche getrennt pro Chat, Nutzer und Thema; Inferenz serialisiert.
-- Verlauf und konsolidierter Stand nur im RAM. Neustart verwirft beides.
-- `/reset`, `/status`, `/summary preview`, `/summary`.
+- Chatverlauf und unkonsolidierte Beiträge liegen im RAM; Summary-Stand wird als
+  Markdown pro User bzw. Gruppe unter `STATE_DIR/summaries/` gespeichert.
+- Dateien: `summary_user_<id>.md`, `summary_group_<id>.md`, jeweils mit `.bak`.
+  Atomar schreiben, bei defekter Hauptdatei Backup versuchen, sonst blockieren.
+- `/reset` löscht nur RAM und lädt die Datei neu; `/deleteall` löscht Datei und
+  Backup erst nach Warnung und `/deleteall confirm` innerhalb von 120 Sekunden.
+- `/status`, `/summary preview`, `/summary`; täglich 00:05 stille Konsolidierung
+  nur bei Pending, ohne Telegram-Nachricht.
 - Summary prüft Quellen, Referenzen, Datum, Uhrzeit und Konflikte; die
   Anwendung vergibt die Terminreferenzen. Vorschau ändert nichts.
 - Die inhaltliche Qualität des Originalmodells für Summary-JSON ist noch offen;
   der erste echte Lauf war nicht zuverlässig. `/summary preview` prüfen.
-- Noch keine Datei-Persistenz, keine Vergangenheitsauslagerung, kein Kalender,
-  keine Erinnerungen, keine Sprache, keine Automatik.
-- Telegram-Gruppen: Absender und Gruppe müssen erlaubt sein; Antwort nur auf Ansprache, Reply oder Befehl.
+- Kein Init-Modellaufruf; die Engine bleibt always-on, Summary-Dateien werden
+  beim ersten Zugriff geladen.
+- Privat: ein Kalender pro User. Gruppe: ein gemeinsamer Kalender pro Gruppe;
+  alle erlaubten Mitglieder lesen und schreiben, Owner-Label je Termin.
+- Gruppen: Mention, Reply und Befehle bleiben erlaubt. Aussagen werden mit ✅
+  quittiert; Fragen/Befehle erhalten Text. Keine automatischen Gruppenposts.
+- Noch keine Erinnerungen, keine Sprache, keine Automatik außer 00:05-Summary.
 
 ## Datenschutz
 - Fail-closed bei fehlendem Token, leerer Nutzerliste oder ungültigen IDs.

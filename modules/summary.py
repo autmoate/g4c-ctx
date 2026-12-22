@@ -20,6 +20,7 @@ class Appointment:
     date: date
     time: time | None
     source: int
+    owner: str = ""
 
     def sort_key(self):
         return (
@@ -49,6 +50,7 @@ class PendingTurn:
     when: datetime
     text: str
     answer: str
+    speaker: str = "du"
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ def format_state_data(state: SummaryState) -> str:
     for item in state.ordered():
         clock = item.time.strftime("%H:%M") if item.time else "Uhrzeit offen"
         lines.append(
-            f"- {item.ref} | {item.date.isoformat()} | {clock} | {item.title}"
+            f"- {item.ref} | {item.date.isoformat()} | {clock} | {item.title} | {item.owner or 'Unbekannt'}"
         )
     return "\n".join(lines)
 
@@ -92,7 +94,7 @@ def format_state_text(state: SummaryState) -> str:
     for item in state.ordered():
         clock = item.time.strftime("%H:%M") if item.time else "Uhrzeit offen"
         lines.append(
-            f"- {item.ref} | {item.date.strftime('%d.%m.%Y')} | {clock} | {item.title}"
+            f"- {item.ref} | {item.date.strftime('%d.%m.%Y')} | {clock} | {item.title} | {item.owner or 'Unbekannt'}"
         )
     return "\n".join(lines)
 
@@ -114,7 +116,13 @@ def preview_key(state: SummaryState, pending: list[PendingTurn]) -> tuple:
         state.version,
         prompts.PROMPT_VERSION,
         tuple(
-            (turn.number, turn.when.isoformat(), turn.text, turn.answer)
+            (
+                turn.number,
+                turn.when.isoformat(),
+                turn.text,
+                turn.answer,
+                turn.speaker,
+            )
             for turn in pending
         ),
     )
@@ -135,7 +143,8 @@ def _summary_user_prompt(
         lines.append("- keine")
     for turn in pending:
         lines.append(
-            f"[{turn.number}] {prompts.format_time_anchor(turn.when)}"
+            f"[{turn.number}] {turn.speaker} | "
+            f"{prompts.format_time_anchor(turn.when)}"
         )
         lines.append(f"Nutzer: {turn.text}")
         lines.append(f"Assistent: {turn.answer}")
@@ -281,7 +290,8 @@ def parse_and_apply(
             clock = _parse_clock(change.get("uhrzeit"), "uhrzeit")
             ref = f"T{next_ref}"
             next_ref += 1
-            appointments[ref] = Appointment(ref, title, day, clock, source)
+            owner = pending[source - 1].speaker
+            appointments[ref] = Appointment(ref, title, day, clock, source, owner)
             created.add(ref)
             continue
         ref = change.get("referenz")
@@ -315,7 +325,7 @@ def parse_and_apply(
             changed = True
         if not changed:
             raise SummaryError("Eine Änderung enthält keine Änderung.")
-        appointments[ref] = Appointment(ref, title, day, clock, source)
+        appointments[ref] = Appointment(ref, title, day, clock, source, old.owner)
     ordered = tuple(sorted(appointments.values(), key=lambda item: item.sort_key()))
     return SummaryState(
         note=note,

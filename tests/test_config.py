@@ -26,6 +26,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.context_tokens, 4096)
         self.assertEqual(cfg.output_tokens, 320)
 
+    def test_user_labels(self):
+        env = dict(self.base, TELEGRAM_USER_LABELS="1:Alice,2:Bob")
+        cfg = load_config(env)
+        self.assertEqual(cfg.user_labels, {1: "Alice", 2: "Bob"})
+
+    def test_unknown_label_fails_closed(self):
+        env = dict(self.base, TELEGRAM_USER_LABELS="99:Alice")
+        with self.assertRaises(ConfigError):
+            load_config(env)
+
+    def test_broken_label_fails_closed(self):
+        env = dict(self.base, TELEGRAM_USER_LABELS="1")
+        with self.assertRaises(ConfigError):
+            load_config(env)
+
     def test_negative_group_ids_are_exact(self):
         env = dict(self.base, TELEGRAM_ALLOWED_GROUP_IDS="-100123,-42")
         cfg = load_config(env)

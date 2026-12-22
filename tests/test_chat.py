@@ -4,10 +4,12 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from modules.context import ChatManager, ChatSession, SessionKey
+from modules.telegram_bot import _key as _key_for_test
 from modules.telegram_bot import (
     _command_for_me,
     _is_addressed,
     _is_allowed,
+    _looks_like_question,
     _split_text,
     _strip_mention,
 )
@@ -100,6 +102,17 @@ class AccessTests(unittest.TestCase):
         chunks = _split_text("a" * 50, limit=20)
         self.assertTrue(all(len(chunk) <= 20 for chunk in chunks))
         self.assertEqual("".join(chunks), "a" * 50)
+
+    def test_group_and_private_session_keys(self):
+        private = _key_for_test(update())
+        group = _key_for_test(update(kind="group", cid=-1001))
+        self.assertEqual((private.kind, private.scope_id), ("user", 11))
+        self.assertEqual((group.kind, group.scope_id), ("group", -1001))
+
+    def test_group_question_detection(self):
+        self.assertTrue(_looks_like_question("Was steht morgen an?"))
+        self.assertTrue(_looks_like_question("Zeig mir den Kalender"))
+        self.assertFalse(_looks_like_question("Werkstatt fällt aus."))
 
     def test_commands_for_another_bot_are_ignored(self):
         self.assertEqual(_command_for_me("/status", "helper"), "/status")
@@ -207,7 +220,7 @@ class ContextTests(unittest.TestCase):
 
     def test_context_trimming_is_visible(self):
         engine = FakeEngine(["Antwort eins", "Antwort zwei"])
-        session = ChatSession(engine, self.tz, 25, 2)
+        session = ChatSession(engine, self.tz, 35, 2)
         session.send("eins zwei drei", self.when)
         result = session.send("vier fünf sechs", self.when)
         self.assertTrue(result.trimmed)

@@ -1,12 +1,14 @@
-"""Per-chat conversation state, summary workflow and context budget."""
+"""Per-user/group conversation state, summary workflow and context budget."""
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime
 
 from modules import prompts
 from modules.gemma import GemmaEngine
+from modules.storage import StateStore
 from modules.summary import (
     PendingTurn,
     SummaryPreview,
@@ -20,7 +22,6 @@ from modules.summary import (
     unchanged_text,
 )
 
-
 class ContextLimitError(RuntimeError):
     pass
 
@@ -28,8 +29,16 @@ class ContextLimitError(RuntimeError):
 @dataclass(frozen=True)
 class SessionKey:
     chat_id: int
-    user_id: int
+    user_id: int | None
     thread_id: int | None = None
+
+    @property
+    def kind(self) -> str:
+        return "user" if self.user_id is not None else "group"
+
+    @property
+    def scope_id(self) -> int:
+        return self.user_id if self.kind == "user" else self.chat_id
 
 
 @dataclass(frozen=True)
@@ -40,6 +49,17 @@ class TurnResult:
     truncated: bool
 
 
+class _NullStore:
+    def load(self, kind: str, scope_id: int) -> SummaryState:
+        return SummaryState()
+
+    def save(self, kind: str, scope_id: int, state: SummaryState, **kwargs) -> None:
+        return None
+
+    def delete(self, kind: str, scope_id: int) -> None:
+        return None
+
+
 class ChatSession:
     def __init__(
         self,
@@ -47,21 +67,29 @@ class ChatSession:
         timezone,
         context_tokens: int,
         output_tokens: int,
+        *,
+        key: SessionKey | None = None,
+        store: StateStore | None = None,
+        title: str = "Kalender",
     ):
         self.engine = engine
         self.timezone = timezone
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
+        self.key = key or SessionKey(chat_id=0, user_id=0)
+        self.store = store or _NullStore()
+        self.title = title
         self._history: list[dict[str, str]] = []
         self._pending: list[PendingTurn] = []
-        self._state = SummaryState()
+        self._state = self.store.load(self.key.kind, self.key.scope_id)
         self._preview: SummaryPreview | None = None
         self._lock = threading.Lock()
         self._conversation = engine.new_conversation()
 
-    def _chat_message(self, text: str, when: datetime) -> str:
+    def _chat_message(self, text: str, when: datetime, speaker: str) -> str:
         anchor = prompts.format_user_turn(text, when.astimezone(self.timezone))
         return (
+            f"Aktueller Nutzer: {speaker}\n"
             "Gespeicherter Stand (Daten):\n"
             + format_state_data(self._state)
             + "\n\n"
@@ -88,11 +116,11 @@ class ChatSession:
             trimmed = True
         return trimmed
 
-    def send(self, text: str, when: datetime) -> TurnResult:
+    def send(self, text: str, when: datetime, speaker: str = "du") -> TurnResult:
         if when.tzinfo is None:
             raise ValueError("Nachrichtenzeit benötigt eine Zeitzone.")
         local_when = when.astimezone(self.timezone)
-        message = self._chat_message(text, local_when)
+        message = self._chat_message(text, local_when, speaker)
         with self._lock:
             trimmed = self._fit(message)
             try:
@@ -112,6 +140,7 @@ class ChatSession:
                     when=local_when,
                     text=text.strip(),
                     answer=result.text,
+                    speaker=speaker,
                 )
             )
             self._preview = None
@@ -178,6 +207,17 @@ class ChatSession:
                 )
                 generated = True
             new_conversation = self.engine.new_conversation()
+            try:
+                self.store.save(
+                    self.key.kind,
+                    self.key.scope_id,
+                    proposed,
+                    title=self.title,
+                    when=now,
+                )
+            except Exception:
+                self.engine.close_conversation(new_conversation)
+                raise
             old_conversation = self._conversation
             self._conversation = new_conversation
             self._history.clear()
@@ -194,6 +234,19 @@ class ChatSession:
 
     def reset(self) -> None:
         with self._lock:
+            state = self.store.load(self.key.kind, self.key.scope_id)
+            new_conversation = self.engine.new_conversation()
+            old_conversation = self._conversation
+            self._conversation = new_conversation
+            self._history.clear()
+            self._pending.clear()
+            self._preview = None
+            self._state = state
+            self.engine.close_conversation(old_conversation)
+
+    def deleteall(self) -> None:
+        with self._lock:
+            self.store.delete(self.key.kind, self.key.scope_id)
             new_conversation = self.engine.new_conversation()
             old_conversation = self._conversation
             self._conversation = new_conversation
@@ -235,23 +288,33 @@ class ChatManager:
         timezone,
         context_tokens: int,
         output_tokens: int,
+        store: StateStore | None = None,
     ):
         self.engine = engine
         self.timezone = timezone
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
+        self.store = store or _NullStore()
         self._sessions: dict[SessionKey, ChatSession] = {}
         self._lock = threading.Lock()
 
-    def get(self, key: SessionKey) -> ChatSession:
+    def get(self, key: SessionKey, label: str = "") -> ChatSession:
         with self._lock:
             session = self._sessions.get(key)
             if session is None:
+                title = (
+                    "Gruppenkalender"
+                    if key.kind == "group"
+                    else f"Kalender von {label or 'Unbekannt'}"
+                )
                 session = ChatSession(
                     self.engine,
                     self.timezone,
                     self.context_tokens,
                     self.output_tokens,
+                    key=key,
+                    store=self.store,
+                    title=title,
                 )
                 self._sessions[key] = session
             return session
@@ -261,6 +324,31 @@ class ChatManager:
             session = self._sessions.get(key)
         if session is not None:
             session.reset()
+
+    def deleteall(self, key: SessionKey) -> None:
+        with self._lock:
+            session = self._sessions.get(key)
+        if session is not None:
+            session.deleteall()
+        else:
+            self.store.delete(key.kind, key.scope_id)
+
+    def pending_sessions(self) -> list[ChatSession]:
+        with self._lock:
+            return [s for s in self._sessions.values() if s.pending_count]
+
+    def consolidate_pending(self, now: datetime) -> int:
+        count = 0
+        for session in self.pending_sessions():
+            try:
+                result = session.summary_commit(now)
+                if result.committed:
+                    count += 1
+            except Exception as exc:
+                logging.getLogger("g4c_ctx.scheduler").error(
+                    "Tageskonsolidierung fehlgeschlagen: %s", type(exc).__name__
+                )
+        return count
 
     def close(self) -> None:
         with self._lock:

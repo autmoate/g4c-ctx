@@ -5,10 +5,10 @@ originalen Gemma 4 E2B IT. Die Engine wird einmal pro Prozess geladen und
 bleibt warm. Jeder Chat und jedes Gruppenthema erhält einen eigenen
 Gesprächszustand; die Inferenz wird serialisiert.
 
-`/summary preview` und `/summary` konsolidieren den Gesprächsstand im RAM.
-Noch nicht enthalten: dauerhaftes Gedächtnis, separate Vergangenheitsdatei,
-Kalenderänderungen, Erinnerungsjobs, Sprachein- und -ausgabe sowie automatische
-Zusammenfassungen.
+`/summary preview` und `/summary` konsolidieren den Gesprächsstand. Privat wird
+pro User eine Markdown-Datei gespeichert, in Gruppen ein gemeinsamer
+Gruppenkalender. Zusätzlich läuft täglich um 00:05 eine stille Konsolidierung.
+Noch nicht enthalten: Erinnerungsjobs, Sprachein- und -ausgabe.
 
 ## Voraussetzungen
 
@@ -42,8 +42,9 @@ Die Anwendung liest ausschließlich Prozessvariablen. Sie sucht und lädt keine
 | `TELEGRAM_BOT_TOKEN` | Bot-Token |
 | `TELEGRAM_ALLOWED_USER_IDS` | erlaubte numerische Nutzer-IDs, Komma-getrennt |
 | `TELEGRAM_ALLOWED_GROUP_IDS` | erlaubte negative Gruppen-IDs, leer = alle Gruppen gesperrt |
+| `TELEGRAM_USER_LABELS` | optionale feste Labels: `<id>:Name,<id>:Name` |
 | `GEMMA_MODEL_PATH` | Pfad zum lokalen Modell |
-| `STATE_DIR` | reservierter Zustandsordner; der aktuelle Stand liegt nur im RAM |
+| `STATE_DIR` | lokaler Ordner für Markdown-Summaries und Backups |
 | `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Antwortlimit, Standard `320` |
@@ -60,21 +61,31 @@ Ganzzahlwert, startet die Anwendung nicht.
   verworfen.
 - Gruppenantworten sind für alle Mitlesenden sichtbar. Private Chat-Inhalte
   werden nie in Gruppen ausgegeben.
-- `/reset` löscht Verlauf, unkonsolidierte Beiträge und den In-Memory-Stand.
+- `/reset` löscht Verlauf und unkonsolidierte Beiträge und lädt den gespeicherten
+  Stand neu. Die Datei wird nicht gelöscht.
 - `/status` zeigt nur Anzahl, offene Beiträge und Terminanzahl.
 - `/summary preview` zeigt einen Vorschlag mit Notiz, offenen Punkten und
   chronologischer Terminliste, ohne den Stand zu ändern.
 - `/summary` übernimmt bei unveränderten Beiträgen die letzte Vorschau ohne
   neue Modellgenerierung. Sonst wird einmal konsolidiert und der gespeicherte
   Stand angezeigt.
+- `/deleteall` warnt und löscht den gespeicherten Stand samt Backup erst nach
+  `/deleteall confirm` innerhalb von 120 Sekunden.
+
+In Gruppen ist der Kalender gemeinsam: alle erlaubten Mitglieder lesen und
+ändern denselben Gruppenstand. Jeder Termin trägt den Namen des ursprünglichen
+Absenders. Gruppenantworten sind für alle sichtbar. Normale Aussagen werden nur
+mit einem ✅ quittiert; Fragen und Befehle erhalten Text. Der Bot reagiert wie
+bisher auf Mention, Reply und Befehle.
 
 Der konsolidierte Stand enthält kurze Referenzen (`T1`, `T2`, ...). Neue
 Termine, Verschiebungen und Absagen werden gegen Quellbeiträge und Referenzen
 geprüft. Bei ungültiger oder abgeschnittener Modellantwort bleiben der bisherige
 Stand und alle unkonsolidierten Beiträge erhalten.
 
-Audio, Dokumente und andere Medien werden noch nicht verarbeitet. Verlauf und
-konsolidierter Stand liegen nur im RAM und gehen bei einem Neustart verloren.
+Audio, Dokumente und andere Medien werden noch nicht verarbeitet. Der Chat-
+verlauf und unkonsolidierte Nachrichten liegen nur im RAM; nach einem Neustart
+ist nur der letzte gespeicherte Summary-Stand da.
 
 ## Prompts
 
@@ -89,16 +100,32 @@ in der lokalen Zeitzone als Datenblock mitgegeben. Ein um 23:58 Uhr gesendetes
 „morgen“ bleibt daher auch nach Mitternacht an den ursprünglichen Kalendertag
 gebunden.
 
-## Zusammenfassung und Gedächtnis
+## Zusammenfassung und Persistenz
 
 Die Konsolidierung nutzt einen eigenen Prompt in `modules/prompts.py` und
 liefert ein festes JSON-Schema. Die Anwendung vergibt Referenzen, prüft Quellen,
 Daten, Uhrzeiten und widersprüchliche Änderungen und wendet den Vorschlag erst
 auf den aktiven Stand an, wenn `/summary` bestätigt.
 
-Nach einer erfolgreichen Übernahme wird der bisherige Chatkontext verworfen und
-mit dem neuen Stand neu begonnen. Es gibt noch keine Datei-Persistenz und keine
-Auslagerung vergangener Zeiträume; beides ist ein späterer Schritt.
+Dateien liegen unter `STATE_DIR/summaries/`:
+
+- `summary_user_<id>.md` für private Chats,
+- `summary_group_<id>.md` für Gruppen,
+- jeweils mit `*.md.bak` als vorheriger Stand.
+
+Die Dateien sind Markdown und enthalten die User-/Gruppen-ID im Titel, Notiz,
+offene Punkte und Terminzeilen. Sie werden nicht versioniert. Schreiben erfolgt
+atomar; bei defekter Hauptdatei wird das Backup versucht. Ist beides unlesbar,
+blockiert der Bot den Zugriff, statt still zu überschreiben.
+
+Die Engine bleibt always-on. Summary-Dateien werden beim ersten Zugriff auf den
+User bzw. die Gruppe geladen. Es gibt keinen Init-Modellaufruf: Der Stand wird
+wie bisher als Datenblock in die nächste Anfrage injiziert. Nach erfolgreicher
+Übernahme wird der Chatkontext verworfen und mit dem neuen Stand begonnen.
+
+Täglich um 00:05 werden nur Sessions mit unkonsolidierten Beiträgen einmalig
+konsolidiert. Der Lauf schreibt Datei und Backup, sendet aber keine
+Telegram-Nachricht. Ohne Pending wird kein Modell aufgerufen.
 
 Bekannte Grenze: In ersten echten Läufen mit dem Originalmodell waren
 Summary-Vorschläge inhaltlich nicht zuverlässig (falsches Datum, verfehlte
@@ -128,4 +155,5 @@ Installation oder Aktivierung aus dem Repository.
 
 Die Tests verwenden ausschließlich synthetische Daten, Fake-Engines und keine
 Telegram-Verbindung. Ein echter Modelltest ist separat und nicht Teil der
-Offline-Suite.
+Offline-Suite. `pending` bezeichnet Nachrichten seit dem letzten erfolgreichen
+Summary; sie sind noch nicht im Markdown-Stand und überleben keinen Neustart.
