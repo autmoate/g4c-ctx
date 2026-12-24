@@ -33,8 +33,10 @@ $EDITOR .env
 ```
 
 Die Anwendung liest ausschließlich Prozessvariablen. Sie sucht und lädt keine
-`.env`-Datei. Im Testbetrieb unter systemd werden die Variablen über
-`EnvironmentFile` bereitgestellt; die echte Datei bleibt beim Betreiber.
+`.env`-Datei. Für den echten Betrieb Secrets nicht im Repo halten: eine
+root-only Datei außerhalb des Repos, üblicherweise unter `/etc`, und per
+systemd `EnvironmentFile` einbinden. `.env` im Repo nur als lokale
+Entwicklungskopie, niemals committen.
 
 ## Variablen
 
