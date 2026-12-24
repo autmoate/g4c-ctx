@@ -67,6 +67,7 @@ class ChatSession:
         timezone,
         context_tokens: int,
         output_tokens: int,
+        auto_summary_ratio: float = 0.70,
         *,
         key: SessionKey | None = None,
         store: StateStore | None = None,
@@ -76,6 +77,8 @@ class ChatSession:
         self.timezone = timezone
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
+        self.auto_summary_tokens = int(context_tokens * auto_summary_ratio)
+        self._auto_summary_failed_at = 0
         self.key = key or SessionKey(chat_id=0, user_id=0)
         self.store = store or _NullStore()
         self.title = title
@@ -83,7 +86,7 @@ class ChatSession:
         self._pending: list[PendingTurn] = []
         self._state = self.store.load(self.key.kind, self.key.scope_id)
         self._preview: SummaryPreview | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conversation = engine.new_conversation()
 
     def _chat_message(self, text: str, when: datetime, speaker: str) -> str:
@@ -116,12 +119,30 @@ class ChatSession:
             trimmed = True
         return trimmed
 
+    def _maybe_auto_summary(self, now: datetime) -> None:
+        if not self._pending:
+            return
+        tokens = self._conversation.token_count
+        if tokens < self.auto_summary_tokens:
+            return
+        if self._auto_summary_failed_at and tokens < self._auto_summary_failed_at + 256:
+            return
+        try:
+            self.summary_commit(now)
+            self._auto_summary_failed_at = 0
+        except Exception as exc:
+            self._auto_summary_failed_at = tokens
+            logging.getLogger("g4c_ctx.context").error(
+                "Auto-Summary fehlgeschlagen: %s", type(exc).__name__
+            )
+
     def send(self, text: str, when: datetime, speaker: str = "du") -> TurnResult:
         if when.tzinfo is None:
             raise ValueError("Nachrichtenzeit benötigt eine Zeitzone.")
         local_when = when.astimezone(self.timezone)
-        message = self._chat_message(text, local_when, speaker)
         with self._lock:
+            self._maybe_auto_summary(local_when)
+            message = self._chat_message(text, local_when, speaker)
             trimmed = self._fit(message)
             try:
                 result = self.engine.send(self._conversation, message)
@@ -261,6 +282,11 @@ class ChatSession:
             self.engine.close_conversation(self._conversation)
 
     @property
+    def token_count(self) -> int:
+        with self._lock:
+            return self._conversation.token_count
+
+    @property
     def message_count(self) -> int:
         with self._lock:
             return len(self._history)
@@ -288,12 +314,14 @@ class ChatManager:
         timezone,
         context_tokens: int,
         output_tokens: int,
+        auto_summary_ratio: float = 0.70,
         store: StateStore | None = None,
     ):
         self.engine = engine
         self.timezone = timezone
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
+        self.auto_summary_ratio = auto_summary_ratio
         self.store = store or _NullStore()
         self._sessions: dict[SessionKey, ChatSession] = {}
         self._lock = threading.Lock()

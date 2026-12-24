@@ -25,11 +25,39 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.allowed_group_ids, frozenset())
         self.assertEqual(cfg.context_tokens, 4096)
         self.assertEqual(cfg.output_tokens, 320)
+        self.assertEqual(cfg.auto_summary_ratio, 0.70)
 
     def test_user_labels(self):
         env = dict(self.base, TELEGRAM_USER_LABELS="1:Alice,2:Bob")
         cfg = load_config(env)
         self.assertEqual(cfg.user_labels, {1: "Alice", 2: "Bob"})
+
+    def test_auto_summary_ratio_is_validated(self):
+        env = dict(self.base, AUTO_SUMMARY_RATIO="0.65")
+        self.assertEqual(load_config(env).auto_summary_ratio, 0.65)
+        with self.assertRaises(ConfigError):
+            load_config(dict(self.base, AUTO_SUMMARY_RATIO="0.95"))
+
+    def test_parakeet_requires_files_when_enabled(self):
+        worker = Path(self.tmp.name) / "worker.py"
+        worker.write_text("", encoding="utf-8")
+        parakeet_model = Path(self.tmp.name) / "parakeet.litertlm"
+        parakeet_model.write_text("", encoding="utf-8")
+        python = Path("/usr/bin/python3")
+        env = dict(
+            self.base,
+            PARAKEET_ENABLED="1",
+            PARAKEET_VENV_PYTHON=str(python),
+            PARAKEET_WORKER=str(worker),
+            PARAKEET_MODEL_PATH=str(parakeet_model),
+            STATE_DIR=self.tmp.name,
+        )
+        cfg = load_config(env)
+        self.assertTrue(cfg.parakeet_enabled)
+        self.assertTrue(cfg.parakeet_preload)
+        self.assertEqual(cfg.parakeet_port, 8093)
+        with self.assertRaises(ConfigError):
+            load_config(dict(env, PARAKEET_MODEL_PATH=str(Path(self.tmp.name) / "missing")))
 
     def test_unknown_label_fails_closed(self):
         env = dict(self.base, TELEGRAM_USER_LABELS="99:Alice")

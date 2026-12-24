@@ -25,8 +25,10 @@ Neuer, testgetriebener Textchat-Stand. Produktsprache Deutsch; Code und IDs engl
   Atomar schreiben, bei defekter Hauptdatei Backup versuchen, sonst blockieren.
 - `/reset` löscht nur RAM und lädt die Datei neu; `/deleteall` löscht Datei und
   Backup erst nach Warnung und `/deleteall confirm` innerhalb von 120 Sekunden.
-- `/status`, `/summary preview`, `/summary`; täglich 00:05 stille Konsolidierung
-  nur bei Pending, ohne Telegram-Nachricht.
+- `/status`, `/summary preview`, `/summary`; täglich 00:05 und bei 70 % Kontext
+  automatische Konsolidierung nur bei Pending; 00:05 ohne Telegram-Nachricht.
+- Antworten über 9 Sekunden erhalten eine editierbare Statusnachricht, die
+  durch die finale Antwort ersetzt wird; in Gruppen nur bei Fragen/Befehlen.
 - Summary prüft Quellen, Referenzen, Datum, Uhrzeit und Konflikte; die
   Anwendung vergibt die Terminreferenzen. Vorschau ändert nichts.
 - Die inhaltliche Qualität des Originalmodells für Summary-JSON ist noch offen;
@@ -37,7 +39,13 @@ Neuer, testgetriebener Textchat-Stand. Produktsprache Deutsch; Code und IDs engl
   alle erlaubten Mitglieder lesen und schreiben, Owner-Label je Termin.
 - Gruppen: Mention, Reply und Befehle bleiben erlaubt. Aussagen werden mit ✅
   quittiert; Fragen/Befehle erhalten Text. Keine automatischen Gruppenposts.
-- Noch keine Erinnerungen, keine Sprache, keine Automatik außer 00:05-Summary.
+- Lokale Spracheingabe optional über Parakeet; bei `PARAKEET_PRELOAD=1` beim
+  Dienststart geladen, sonst on-demand. Transkript geht als
+  möglicherweise fehlerhafte Eingabe an Gemma und wird dort im Dialog
+  zusammengefasst/korrigiert. Keine TTS, keine Cloud, keine dauerhafte Audioablage.
+- Thinking und 8192 sind mit dem aktuellen Modell nicht verfügbar; Default
+  bleibt 4096 und Thinking aus.
+- Noch keine Erinnerungen und keine weitere Automatik.
 
 ## Datenschutz
 - Fail-closed bei fehlendem Token, leerer Nutzerliste oder ungültigen IDs.

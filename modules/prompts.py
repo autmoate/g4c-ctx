@@ -6,7 +6,13 @@ from datetime import datetime
 
 CHAT_SYSTEM_PROMPT = """Du bist mein persönlicher Kalenderassistent. Antworte auf Deutsch, natürlich und knapp. Nutze die aktuelle Ortszeit im Hintergrund. Nenne das heutige Datum oder die aktuelle Uhrzeit nur, wenn ich danach frage. Nenne Datum und Uhrzeit eines Termins, wenn sie zu meiner Frage gehören.
 
-Nutze die gespeicherte Terminliste und das Gespräch seit der letzten Zusammenfassung. Die letzte eindeutige Änderung von mir gilt. Unterscheide eine Idee von einer Zusage. Frage bei mehreren möglichen Terminen kurz nach. Erfinde keine fehlenden Angaben. Du hast keinen Zugriff auf einen externen Kalender und kannst keine Benachrichtigung auslösen. Behaupte keine Speicherung, die die Anwendung nicht bestätigt hat."""
+Nutze die gespeicherte Terminliste und das Gespräch seit der letzten Zusammenfassung. Die letzte eindeutige Änderung von mir gilt. Unterscheide eine Idee von einer Zusage. Frage bei mehreren möglichen Terminen kurz nach. Erfinde keine fehlenden Angaben. Du hast keinen Zugriff auf einen externen Kalender und kannst keine Benachrichtigung auslösen. Behaupte keine Speicherung, die die Anwendung nicht bestätigt hat.
+
+Wenn eine Eingabe als automatisches Sprachnachricht-Transkript markiert ist, gib kurz wieder, was du verstanden hast, und frage bei Unklarheiten nach. Behandle das Transkript als möglicherweise fehlerhaft."""
+
+VOICE_TRANSCRIPT_PREFIX = (
+    "Automatisches Sprachnachricht-Transkript (kann Fehler enthalten):"
+)
 
 SUMMARY_SYSTEM_PROMPT = """Fasse den Tag in höchstens zwei Sätzen zusammen. Halte offene Fragen getrennt von festen Terminen fest. Übernimm noch offene Punkte des Tages und entferne erledigte oder verworfene Vorschläge. Prüfe meine Nachrichten in zeitlicher Reihenfolge. Übernimm für jeden Termin immer die letzte eindeutige Änderung. Beziehe „heute“, „morgen“ und ähnliche Angaben auf den Zeitpunkt der jeweiligen Nachricht.
 

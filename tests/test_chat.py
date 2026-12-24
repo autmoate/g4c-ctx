@@ -137,6 +137,13 @@ class FakeConversation:
         self.engine = engine
         self.messages = list(seed)
         self.closed = False
+        self.token_count_override = None
+
+    @property
+    def token_count(self):
+        if self.token_count_override is not None:
+            return self.token_count_override
+        return sum(len(item["content"].split()) for item in self.messages)
 
     def render_message_to_string(self, text):
         parts = [item["content"] for item in self.messages]
@@ -220,7 +227,7 @@ class ContextTests(unittest.TestCase):
 
     def test_context_trimming_is_visible(self):
         engine = FakeEngine(["Antwort eins", "Antwort zwei"])
-        session = ChatSession(engine, self.tz, 35, 2)
+        session = ChatSession(engine, self.tz, 35, 2, 1.0)
         session.send("eins zwei drei", self.when)
         result = session.send("vier fünf sechs", self.when)
         self.assertTrue(result.trimmed)

@@ -7,8 +7,9 @@ Gesprächszustand; die Inferenz wird serialisiert.
 
 `/summary preview` und `/summary` konsolidieren den Gesprächsstand. Privat wird
 pro User eine Markdown-Datei gespeichert, in Gruppen ein gemeinsamer
-Gruppenkalender. Zusätzlich läuft täglich um 00:05 eine stille Konsolidierung.
-Noch nicht enthalten: Erinnerungsjobs, Sprachein- und -ausgabe.
+Gruppenkalender. Zusätzlich läuft täglich um 00:05 eine stille Konsolidierung
+und bei 70 % Kontext eine automatische Konsolidierung. Spracheingabe läuft
+optional über einen lokalen Parakeet-Worker; Sprachausgabe ist noch nicht aktiv.
 
 ## Voraussetzungen
 
@@ -48,6 +49,18 @@ Die Anwendung liest ausschließlich Prozessvariablen. Sie sucht und lädt keine
 | `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Antwortlimit, Standard `320` |
+| `AUTO_SUMMARY_RATIO` | automatische Konsolidierung, Standard `0.70` |
+| `PARAKEET_ENABLED` | lokale Spracheingabe, Standard `0` |
+| `PARAKEET_PRELOAD` | Worker beim Dienststart laden, Standard `1` |
+| `PARAKEET_VENV_PYTHON` | Python des separaten Parakeet-venv |
+| `PARAKEET_MODEL_PATH` | lokales Parakeet-Modell |
+| `PARAKEET_WORKER` | Pfad zu `scripts/parakeet_worker.py` |
+| `PARAKEET_CACHE` | Cache unter `STATE_DIR` |
+| `PARAKEET_PORT` | lokaler Worker-Port, Standard `8093` |
+| `PARAKEET_START_TIMEOUT` | Startzeitlimit, Standard `60` |
+| `PARAKEET_TIMEOUT` | Transkriptionslimit, Standard `120` |
+| `PARAKEET_MAX_BYTES` | maximale Audiodatei |
+| `PARAKEET_MAX_SECONDS` | maximale Audiodauer |
 
 Fehlt das Token, ist die Nutzerliste leer oder enthält eine ID keinen gültigen
 Ganzzahlwert, startet die Anwendung nicht.
@@ -71,6 +84,8 @@ Ganzzahlwert, startet die Anwendung nicht.
   Stand angezeigt.
 - `/deleteall` warnt und löscht den gespeicherten Stand samt Backup erst nach
   `/deleteall confirm` innerhalb von 120 Sekunden.
+- Dauert eine Antwort länger als 9 Sekunden, erscheint „Einen Moment…“ und wird
+  nach Abschluss durch die Antwort ersetzt. In Gruppen nur bei Fragen/Befehlen.
 
 In Gruppen ist der Kalender gemeinsam: alle erlaubten Mitglieder lesen und
 ändern denselben Gruppenstand. Jeder Termin trägt den Namen des ursprünglichen
@@ -83,9 +98,14 @@ Termine, Verschiebungen und Absagen werden gegen Quellbeiträge und Referenzen
 geprüft. Bei ungültiger oder abgeschnittener Modellantwort bleiben der bisherige
 Stand und alle unkonsolidierten Beiträge erhalten.
 
-Audio, Dokumente und andere Medien werden noch nicht verarbeitet. Der Chat-
-verlauf und unkonsolidierte Nachrichten liegen nur im RAM; nach einem Neustart
-ist nur der letzte gespeicherte Summary-Stand da.
+Sprachnachrichten werden nach der Freigabe lokal mit FFmpeg nach 16 kHz mono
+konvertiert und über Parakeet transkribiert. Das Transkript geht als
+möglicherweise fehlerhafte Eingabe an Gemma; Gemma gibt kurz wieder, was es
+verstanden hat, und fragt bei Unklarheiten nach. Keine statische Transkript-
+bestätigung. Dokumente und TTS sind noch nicht aktiv.
+
+Der Chatverlauf und unkonsolidierte Nachrichten liegen nur im RAM; nach einem
+Neustart ist nur der letzte gespeicherte Summary-Stand da.
 
 ## Prompts
 
@@ -125,7 +145,14 @@ wie bisher als Datenblock in die nächste Anfrage injiziert. Nach erfolgreicher
 
 Täglich um 00:05 werden nur Sessions mit unkonsolidierten Beiträgen einmalig
 konsolidiert. Der Lauf schreibt Datei und Backup, sendet aber keine
-Telegram-Nachricht. Ohne Pending wird kein Modell aufgerufen.
+Telegram-Nachricht. Ohne Pending wird kein Modell aufgerufen. Zusätzlich wird
+vor einer neuen Nachricht bei 70 % des Kontexts automatisch konsolidiert. Passt
+die Auto-Summary nicht, bleiben Pending und Stand erhalten; erst danach greift
+die normale Kontextkürzung als Notfall.
+
+8192 und Thinking sind mit dem aktuellen Originalmodell nicht verfügbar:
+Der Probe-Lauf meldet `max_context_tokens=4096` und
+`supports_thinking=false`. Der Default bleibt 4096; Thinking bleibt aus.
 
 Bekannte Grenze: In ersten echten Läufen mit dem Originalmodell waren
 Summary-Vorschläge inhaltlich nicht zuverlässig (falsches Datum, verfehlte
@@ -146,6 +173,22 @@ Antwort das Ausgabelimit, weist die Anwendung darauf hin.
 den lokalen Test wird ein separater Dienst mit eigenem Arbeitsverzeichnis,
 externem Zustandsordner und restriktiven Rechten verwendet. Keine automatische
 Installation oder Aktivierung aus dem Repository.
+
+## Spracheingabe
+
+Ein separates Parakeet-venv ist erforderlich:
+
+```bash
+python3 -m venv .venv-parakeet
+.venv-parakeet/bin/pip install mediapipe==1.2.3 numpy==2.5.5 soundfile==0.14.0
+```
+
+Danach `PARAKEET_ENABLED=1`, `PARAKEET_VENV_PYTHON` und die Modellpfade setzen.
+Der Worker wird bei `PARAKEET_PRELOAD=1` schon beim Dienststart geladen und
+bleibt warm. Bei `PARAKEET_PRELOAD=0` startet er erst bei der ersten
+Voice-Nachricht. Es gibt keine Cloud-Inferenz und keine dauerhafte Audioablage.
+In Gruppen muss die Voice-Nachricht eine Antwort auf den Bot sein, weil sie
+keinen Mention-Text enthält.
 
 ## Tests
 

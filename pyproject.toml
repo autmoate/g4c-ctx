@@ -9,5 +9,12 @@ dependencies = [
   "tzdata==2026.6",
 ]
 
+[project.optional-dependencies]
+stt = [
+  "mediapipe==1.2.3",
+  "numpy==2.5.5",
+  "soundfile==0.14.0",
+]
+
 [dependency-groups]
 dev = ["pytest==9.2.0"]

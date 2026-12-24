@@ -9,6 +9,7 @@ from typing import Any
 from litert_lm import (
     Backend,
     Engine,
+    ModelInfo,
     SpeculativeDecodingConfig,
     SpeculativeDecodingMode,
     ThinkingConfig,
@@ -62,9 +63,24 @@ class GemmaEngine:
                 mode=SpeculativeDecodingMode.OFF
             ),
         )
-        self.model_tokens = int(
-            getattr(self.engine, "max_num_tokens", 0) or self.context_tokens
-        )
+        self.model_max_context = self.context_tokens
+        self.supports_thinking = False
+        try:
+            with ModelInfo(str(self.model_path)) as info:
+                self.model_max_context = int(
+                    info.max_context_tokens or self.context_tokens
+                )
+                llm = info.llm
+                self.supports_thinking = (
+                    bool(llm.supports_thinking()) if llm else False
+                )
+        except Exception:
+            pass
+        if self.context_tokens > self.model_max_context:
+            raise GemmaError(
+                f"Kontextlimit {self.context_tokens} überschreitet das "
+                f"Modelllimit {self.model_max_context}."
+            )
 
     def new_conversation(
         self,

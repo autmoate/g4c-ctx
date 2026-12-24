@@ -13,7 +13,9 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 from modules.config import Config
 from modules.context import ChatManager, ContextLimitError, SessionKey
 from modules.gemma import GemmaEngine
+from modules.prompts import VOICE_TRANSCRIPT_PREFIX
 from modules.scheduler import daily_summary_loop
+from modules.stt import SttError, SttManager
 from modules.storage import StateError, StateStore
 from modules.summary import SummaryError
 from modules.users import UserDirectory
@@ -23,6 +25,8 @@ log = logging.getLogger("g4c_ctx.bot")
 COMMANDS = {"/start", "/help", "/reset", "/status", "/summary", "/deleteall"}
 MAX_TEXT = 3500
 DELETE_TTL = 120.0
+SLOW_STATUS_SECONDS = 9.0
+SLOW_STATUS_TEXT = "Einen Moment…"
 _DELETE_REQUESTS: dict[tuple[SessionKey, int], float] = {}
 
 
@@ -138,6 +142,38 @@ def _looks_like_question(text: str) -> bool:
 async def _reply_chunks(message, text: str) -> None:
     for chunk in _split_text(text):
         await message.reply_text(chunk)
+
+
+async def _deliver_result(message, text: str, status=None) -> None:
+    chunks = _split_text(text)
+    if not chunks:
+        if status is not None:
+            await status.edit_text("Fertig.")
+        return
+    if status is not None:
+        try:
+            await status.edit_text(chunks[0])
+            for chunk in chunks[1:]:
+                await message.reply_text(chunk)
+            return
+        except Exception as exc:
+            log.error("Statusnachricht konnte nicht ersetzt werden: %s", type(exc).__name__)
+            try:
+                await status.delete()
+            except Exception:
+                pass
+    for chunk in chunks:
+        await message.reply_text(chunk)
+
+
+async def _error_with_status(message, status, text: str) -> None:
+    if status is not None:
+        try:
+            await status.edit_text(text)
+            return
+        except Exception:
+            pass
+    await message.reply_text(text)
 
 
 def _session_key(update: Update) -> SessionKey:
@@ -263,31 +299,45 @@ async def _handle_command(
             await message.reply_text("Der gespeicherte Stand ist nicht lesbar.")
             return
         await message.chat.send_action("typing")
+        action = (
+            session.summary_preview if arg == "preview" else session.summary_commit
+        )
+        task = asyncio.create_task(
+            asyncio.to_thread(action, _message_time(update, config))
+        )
+        status = None
+        done, _ = await asyncio.wait({task}, timeout=SLOW_STATUS_SECONDS)
+        if task not in done:
+            try:
+                status = await message.reply_text(SLOW_STATUS_TEXT)
+            except Exception:
+                status = None
         try:
-            action = (
-                session.summary_preview if arg == "preview" else session.summary_commit
-            )
-            result = await asyncio.to_thread(
-                action, _message_time(update, config)
-            )
+            result = await task
         except SummaryError as exc:
             log.error("Zusammenfassung nicht übernommen: %s", type(exc).__name__)
-            await message.reply_text(f"Zusammenfassung nicht übernommen: {exc}")
+            await _error_with_status(
+                message, status, f"Zusammenfassung nicht übernommen: {exc}"
+            )
             return
         except (StateError, OSError):
-            await message.reply_text(
+            await _error_with_status(
+                message,
+                status,
                 "Der gespeicherte Stand konnte nicht geschrieben werden. "
-                "Bisheriger Stand und neue Beiträge bleiben erhalten."
+                "Bisheriger Stand und neue Beiträge bleiben erhalten.",
             )
             return
         except Exception as exc:
             log.error("Zusammenfassung fehlgeschlagen: %s", type(exc).__name__)
-            await message.reply_text(
+            await _error_with_status(
+                message,
+                status,
                 "Die Zusammenfassung ist fehlgeschlagen. Der bisherige Stand "
-                "und alle neuen Beiträge bleiben erhalten."
+                "und alle neuen Beiträge bleiben erhalten.",
             )
             return
-        await _reply_chunks(message, result.text)
+        await _deliver_result(message, result.text, status)
 
 
 async def _handle_text(
@@ -296,37 +346,56 @@ async def _handle_text(
     manager: ChatManager,
     username: str,
     label: str,
+    *,
+    allow_status: bool,
+    text_override: str | None = None,
 ):
     message = update.effective_message
-    text = (message.text or "").strip()
+    text = (text_override if text_override is not None else message.text or "").strip()
     if not text:
-        return None
-    text = _strip_mention(text, username) if username else text
+        return None, None
+    if text_override is None and username:
+        text = _strip_mention(text, username)
     if not text:
-        return None
+        return None, None
     key = _session_key(update)
     try:
         session = manager.get(key, label)
     except (StateError, OSError):
         await message.reply_text("Der gespeicherte Stand ist nicht lesbar.")
-        return None
+        return None, None
     await message.chat.send_action("typing")
-    try:
-        result = await asyncio.to_thread(
+    task = asyncio.create_task(
+        asyncio.to_thread(
             session.send, text, _message_time(update, config), label
         )
+    )
+    status = None
+    if allow_status:
+        done, _ = await asyncio.wait({task}, timeout=SLOW_STATUS_SECONDS)
+        if task not in done:
+            try:
+                status = await message.reply_text(SLOW_STATUS_TEXT)
+            except Exception:
+                status = None
+    try:
+        result = await task
     except ContextLimitError:
-        await message.reply_text(
-            "Die Nachricht ist für den aktuellen Kontext zu lang. Bitte kürze sie "
-            "oder starte mit /reset ein neues Gespräch."
+        await _error_with_status(
+            message,
+            status,
+            "Die Nachricht ist für den aktuellen Kontext zu lang. Bitte kürze "
+            "sie oder starte mit /reset ein neues Gespräch.",
         )
-        return None
+        return None, None
     except Exception as exc:
         log.error("Inferenz fehlgeschlagen: %s", type(exc).__name__)
-        await message.reply_text(
-            "Ich konnte gerade nicht antworten. Bitte versuch es noch einmal."
+        await _error_with_status(
+            message,
+            status,
+            "Ich konnte gerade nicht antworten. Bitte versuch es noch einmal.",
         )
-        return None
+        return None, None
     if result.trimmed:
         await message.reply_text(
             "Hinweis: Ältere Beiträge wurden wegen der Kontextgrenze entfernt."
@@ -336,7 +405,86 @@ async def _handle_text(
             "Hinweis: Die Antwort hat das Ausgabelimit erreicht und kann "
             "unvollständig sein."
         )
-    return result
+    return result, status
+
+
+async def _handle_audio(
+    update: Update,
+    config: Config,
+    manager: ChatManager,
+    directory: UserDirectory,
+    stt: SttManager | None,
+) -> None:
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    media = message.voice or message.audio
+    if chat is None or user is None or media is None:
+        return
+    if stt is None:
+        await message.reply_text("Sprachnachrichten sind nicht aktiviert.")
+        return
+    duration = int(getattr(media, "duration", 0) or 0)
+    if duration > config.parakeet_max_seconds:
+        await message.reply_text(
+            f"Die Sprachnachricht ist zu lang (maximal "
+            f"{config.parakeet_max_seconds} Sekunden)."
+        )
+        return
+    size = int(getattr(media, "file_size", 0) or 0)
+    if size > config.parakeet_max_bytes:
+        await message.reply_text("Die Audiodatei ist zu groß.")
+        return
+    try:
+        telegram_file = await media.get_file()
+        data = bytes(await telegram_file.download_as_bytearray())
+    except Exception as exc:
+        log.error("Audio-Download fehlgeschlagen: %s", type(exc).__name__)
+        await message.reply_text("Die Audiodatei konnte nicht geladen werden.")
+        return
+    if len(data) > config.parakeet_max_bytes:
+        await message.reply_text("Die Audiodatei ist zu groß.")
+        return
+    suffix = ".ogg"
+    file_path = getattr(telegram_file, "file_path", "") or ""
+    if "." in file_path.rsplit("/", 1)[-1]:
+        suffix = "." + file_path.rsplit(".", 1)[-1].lower()
+    await message.chat.send_action("typing")
+    try:
+        transcript = await asyncio.to_thread(stt.transcribe_audio, data, suffix)
+    except SttError as exc:
+        log.error("STT fehlgeschlagen: %s", type(exc).__name__)
+        await message.reply_text(str(exc))
+        return
+    except Exception as exc:
+        log.error("STT unerwartet fehlgeschlagen: %s", type(exc).__name__)
+        await message.reply_text("Die Sprachnachricht konnte nicht verarbeitet werden.")
+        return
+    if not transcript:
+        await message.reply_text(
+            "Ich habe nichts verstanden. Bitte sprich noch einmal deutlich."
+        )
+        return
+    voice_text = (
+        f"{VOICE_TRANSCRIPT_PREFIX}\n{transcript}\n\n"
+        "Bitte gib kurz wieder, was du verstanden hast, und frage bei "
+        "Unklarheiten nach."
+    )
+    label = directory.label(user)
+    result, status = await _handle_text(
+        update,
+        config,
+        manager,
+        "",
+        label,
+        allow_status=True,
+        text_override=voice_text,
+    )
+    if result is None:
+        return
+    if chat.type in ("group", "supergroup"):
+        await _react_ok(message)
+    await _deliver_result(message, result.text, status)
 
 
 async def _on_update(
@@ -345,6 +493,7 @@ async def _on_update(
     config: Config,
     manager: ChatManager,
     directory: UserDirectory,
+    stt: SttManager | None,
 ) -> None:
     message = update.effective_message
     chat = update.effective_chat
@@ -361,24 +510,33 @@ async def _on_update(
     if text.startswith("/"):
         await _handle_command(update, context, config, manager, label)
         return
-    if message.voice or message.audio or message.document:
-        await message.reply_text(
-            "Audio und Dateien sind in diesem ersten Textchat-Schritt noch nicht aktiv."
-        )
+    if message.voice or message.audio:
+        await _handle_audio(update, config, manager, directory, stt)
+        return
+    if message.document:
+        await message.reply_text("Dokumente werden noch nicht verarbeitet.")
         return
     if not text:
         return
-    result = await _handle_text(
-        update, config, manager, bot.username or "", label
+    question = _looks_like_question(text)
+    result, status = await _handle_text(
+        update,
+        config,
+        manager,
+        bot.username or "",
+        label,
+        allow_status=chat.type == "private" or question,
     )
     if result is None:
         return
     if chat.type in ("group", "supergroup"):
         await _react_ok(message)
-        if _looks_like_question(text) or "?" in result.text:
-            await _reply_chunks(message, result.text)
+        if question or "?" in result.text:
+            await _deliver_result(message, result.text, status)
+        elif status is not None:
+            await status.delete()
         return
-    await _reply_chunks(message, result.text)
+    await _deliver_result(message, result.text, status)
 
 
 def run_bot(config: Config, engine: GemmaEngine) -> None:
@@ -387,9 +545,30 @@ def run_bot(config: Config, engine: GemmaEngine) -> None:
         config.timezone,
         config.context_tokens,
         config.output_tokens,
+        config.auto_summary_ratio,
         store=StateStore(config.state_dir),
     )
     directory = UserDirectory(config.user_labels)
+    stt = None
+    if config.parakeet_enabled and config.parakeet_python is not None:
+        stt = SttManager(
+            python=config.parakeet_python,
+            worker=config.parakeet_worker,
+            model=config.parakeet_model,
+            cache=config.parakeet_cache,
+            host=config.parakeet_host,
+            port=config.parakeet_port,
+            start_timeout=config.parakeet_start_timeout,
+            timeout=config.parakeet_timeout,
+            max_bytes=config.parakeet_max_bytes,
+        )
+
+    if stt is not None and config.parakeet_preload:
+        try:
+            stt.ensure_started()
+            log.info("Parakeet vorgeladen")
+        except Exception as exc:
+            log.error("Parakeet-Preload fehlgeschlagen: %s", type(exc).__name__)
 
     async def post_init(application: Application):
         task = application.create_task(
@@ -408,7 +587,7 @@ def run_bot(config: Config, engine: GemmaEngine) -> None:
                 pass
 
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await _on_update(update, context, config, manager, directory)
+        await _on_update(update, context, config, manager, directory, stt)
 
     application = (
         Application.builder()
@@ -423,3 +602,5 @@ def run_bot(config: Config, engine: GemmaEngine) -> None:
         application.run_polling(drop_pending_updates=True)
     finally:
         manager.close()
+        if stt is not None:
+            stt.close()

@@ -13,6 +13,18 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=HOME=/var/lib/g4c-ctx
 Environment=STATE_DIR=/var/lib/g4c-ctx
+Environment=AUTO_SUMMARY_RATIO=0.70
+Environment=PARAKEET_ENABLED=1
+Environment=PARAKEET_PRELOAD=1
+Environment=PARAKEET_VENV_PYTHON=/path/to/.venv-parakeet/bin/python
+Environment=PARAKEET_MODEL_PATH=/path/to/g4c-ctx/models/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm
+Environment=PARAKEET_WORKER=/path/to/g4c-ctx/scripts/parakeet_worker.py
+Environment=PARAKEET_CACHE=/var/lib/g4c-ctx/parakeet-cache
+Environment=PARAKEET_PORT=8093
+Environment=PARAKEET_START_TIMEOUT=60
+Environment=PARAKEET_TIMEOUT=120
+Environment=PARAKEET_MAX_BYTES=26214400
+Environment=PARAKEET_MAX_SECONDS=120
 ExecStartPre=/path/to/venv/bin/python app.py --check
 ExecStart=/path/to/venv/bin/python -u app.py
 Restart=on-failure

@@ -387,6 +387,29 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertEqual(len(session.state.appointments), 1)
         manager.close()
 
+    def test_auto_summary_runs_at_threshold(self):
+        engine = FakeEngine(
+            [
+                "Antwort eins.",
+                payload(
+                    notiz="Konsolidiert.",
+                    aenderungen=[
+                        change_new(1, "Werkstatt", "2026-12-21", "11:30")
+                    ],
+                ),
+                "Antwort zwei.",
+            ]
+        )
+        session = ChatSession(engine, self.tz, 4096, 96, 0.70)
+        session.send("Werkstatt.", self.before, speaker="Alice")
+        session._conversation.token_count_override = 3000
+        result = session.send("Und morgen?", self.after, speaker="Alice")
+        self.assertEqual(result.text, "Antwort zwei.")
+        self.assertEqual(len(session.state.appointments), 1)
+        self.assertEqual(session.pending_count, 1)
+        self.assertEqual(len(engine.calls), 3)
+        session.close()
+
     def test_fenced_json_is_accepted(self):
         state = parse_and_apply(
             "```json\n" + payload(
