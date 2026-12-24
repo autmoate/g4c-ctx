@@ -125,6 +125,23 @@ def _message_time(update: Update, config: Config) -> datetime:
     return when.astimezone(config.timezone)
 
 
+def _status_text(
+    message_count: int,
+    pending_count: int,
+    appointment_count: int,
+    token_count: int,
+    context_tokens: int,
+) -> str:
+    percent = round(token_count * 100 / context_tokens) if context_tokens else 0
+    used = f"{token_count:,}".replace(",", ".")
+    limit = f"{context_tokens:,}".replace(",", ".")
+    return (
+        f"Kontext: {used}/{limit} Token ({percent} %) · "
+        f"Verlauf: {message_count} Nachrichten, {pending_count} offen · "
+        f"Kalender: {appointment_count} Termine"
+    )
+
+
 def _looks_like_question(text: str) -> bool:
     clean = (text or "").strip().lower()
     if "?" in clean:
@@ -251,10 +268,13 @@ async def _handle_command(
             await message.reply_text("Der gespeicherte Stand ist nicht lesbar.")
             return
         await message.reply_text(
-            f"Beiträge im RAM: {session.message_count}, unkonsolidiert: "
-            f"{session.pending_count}, Termine im Stand: "
-            f"{len(session.state.appointments)}. Modellkontext: "
-            f"{config.context_tokens} Tokens."
+            _status_text(
+                session.message_count,
+                session.pending_count,
+                len(session.state.appointments),
+                session.token_count,
+                config.context_tokens,
+            )
         )
         return
     if command == "/deleteall":

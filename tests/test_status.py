@@ -1,6 +1,6 @@
 import unittest
 
-from modules.telegram_bot import _deliver_result
+from modules.telegram_bot import _deliver_result, _status_text
 
 
 class FakeMessage:
@@ -24,6 +24,13 @@ class FakeStatus:
 
 
 class StatusTests(unittest.IsolatedAsyncioTestCase):
+    def test_compact_status_uses_real_token_count(self):
+        self.assertEqual(
+            _status_text(4, 2, 5, 1250, 4096),
+            "Kontext: 1.250/4.096 Token (31 %) · "
+            "Verlauf: 4 Nachrichten, 2 offen · Kalender: 5 Termine",
+        )
+
     async def test_status_is_replaced_by_answer(self):
         message = FakeMessage()
         status = FakeStatus()
