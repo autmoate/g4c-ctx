@@ -17,7 +17,6 @@ from modules.prompts import VOICE_TRANSCRIPT_PREFIX
 from modules.scheduler import daily_summary_loop
 from modules.stt import SttError, SttManager
 from modules.storage import StateError, StateStore
-from modules.summary import SummaryError
 from modules.users import UserDirectory
 
 log = logging.getLogger("g4c_ctx.bot")
@@ -131,15 +130,19 @@ def _status_text(
     appointment_count: int,
     token_count: int,
     context_tokens: int,
+    summary_status: str | None = None,
 ) -> str:
     percent = round(token_count * 100 / context_tokens) if context_tokens else 0
     used = f"{token_count:,}".replace(",", ".")
     limit = f"{context_tokens:,}".replace(",", ".")
-    return (
-        f"Kontext: {used}/{limit} Token ({percent} %) · "
-        f"Verlauf: {message_count} Nachrichten, {pending_count} offen · "
-        f"Kalender: {appointment_count} Termine"
-    )
+    parts = [
+        f"Kontext: {used}/{limit} Token ({percent} %)",
+        f"Verlauf: {message_count} Nachrichten, {pending_count} offen",
+        f"Kalender: {appointment_count} Termine",
+    ]
+    if summary_status:
+        parts.append(f"Auto-Summary: {summary_status}")
+    return " · ".join(parts)
 
 
 def _looks_like_question(text: str) -> bool:
@@ -154,11 +157,6 @@ def _looks_like_question(text: str) -> bool:
             clean,
         )
     )
-
-
-async def _reply_chunks(message, text: str) -> None:
-    for chunk in _split_text(text):
-        await message.reply_text(chunk)
 
 
 async def _deliver_result(message, text: str, status=None) -> None:
@@ -193,13 +191,9 @@ async def _error_with_status(message, status, text: str) -> None:
     await message.reply_text(text)
 
 
-def _session_key(update: Update) -> SessionKey:
-    return _key(update)
-
-
 def _delete_key(update: Update) -> tuple[SessionKey, int]:
     user = update.effective_user
-    return _session_key(update), user.id if user else 0
+    return _key(update), user.id if user else 0
 
 
 def _request_delete(update: Update, now: float) -> None:
@@ -239,7 +233,7 @@ async def _handle_command(
     if command not in COMMANDS:
         return
     if command in ("/start", "/help"):
-        await _reply_chunks(
+        await _deliver_result(
             message,
             "Gemma-Testchat aktiv.\n"
             "Schreib einfach auf Deutsch. Verlauf und unkonsolidierte Beiträge "
@@ -247,7 +241,7 @@ async def _handle_command(
             "Befehle: /reset, /status, /summary, /summary preview, /deleteall.",
         )
         return
-    key = _session_key(update)
+    key = _key(update)
     if command == "/reset":
         try:
             manager.reset(key)
@@ -274,6 +268,7 @@ async def _handle_command(
                 len(session.state.appointments),
                 session.token_count,
                 config.context_tokens,
+                session.summary_status,
             )
         )
         return
@@ -334,12 +329,6 @@ async def _handle_command(
                 status = None
         try:
             result = await task
-        except SummaryError as exc:
-            log.error("Zusammenfassung nicht übernommen: %s", type(exc).__name__)
-            await _error_with_status(
-                message, status, f"Zusammenfassung nicht übernommen: {exc}"
-            )
-            return
         except (StateError, OSError):
             await _error_with_status(
                 message,
@@ -378,7 +367,7 @@ async def _handle_text(
         text = _strip_mention(text, username)
     if not text:
         return None, None
-    key = _session_key(update)
+    key = _key(update)
     try:
         session = manager.get(key, label)
     except (StateError, OSError):

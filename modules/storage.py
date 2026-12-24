@@ -31,18 +31,13 @@ def _unescape(value: str) -> str:
     return re.sub(r"\\([\\|])", r"\1", value)
 
 
-def _scope_name(kind: str) -> str:
-    if kind not in ("user", "group"):
-        raise ValueError("Unbekannter Summary-Scope.")
-    return kind
-
-
 class StateStore:
     def __init__(self, root: Path | str):
         self.root = Path(root).expanduser() / "summaries"
 
     def _paths(self, kind: str, scope_id: int) -> tuple[Path, Path]:
-        kind = _scope_name(kind)
+        if kind not in ("user", "group"):
+            raise ValueError("Unbekannter Summary-Scope.")
         ident = int(scope_id)
         prefix = "summary_user" if kind == "user" else "summary_group"
         main = self.root / f"{prefix}_{ident}.md"
@@ -105,9 +100,7 @@ class StateStore:
         main, backup = self._paths(kind, scope_id)
         for path in (main, backup):
             try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+                path.unlink(missing_ok=True)
             except OSError as exc:
                 raise StateError("Der gespeicherte Stand konnte nicht gelöscht werden.") from exc
         _fsync_dir(self.root)

@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from modules import prompts
 from modules.context import ChatManager, ChatSession, SessionKey
 from modules.storage import StateStore
 from modules.summary import (
@@ -194,21 +195,47 @@ class SummaryFlowTests(unittest.TestCase):
         )
         session = ChatSession(engine, self.tz, 4096, 96)
         session.send("Werkstatt.", self.before)
-        with self.assertRaises(SummaryError):
-            session.summary_commit(self.after)
+        result = session.summary_commit(self.after)
+        self.assertFalse(result.committed)
+        self.assertIn("nicht möglich", result.text)
         self.assertEqual(session.state.appointments, ())
         self.assertEqual(session.pending_count, 1)
         self.assertEqual(session.roles, ["user", "assistant"])
+        self.assertEqual(session.summary_status, "fehlgeschlagen")
         session.close()
 
     def test_invalid_json_keeps_state_and_pending(self):
         engine = FakeEngine(["Notiert.", "kein json"])
         session = ChatSession(engine, self.tz, 4096, 96)
         session.send("Werkstatt.", self.before)
-        with self.assertRaises(SummaryError):
-            session.summary_commit(self.after)
+        result = session.summary_commit(self.after)
+        self.assertFalse(result.committed)
+        self.assertIn("nicht möglich", result.text)
         self.assertEqual(session.state.appointments, ())
         self.assertEqual(session.pending_count, 1)
+        self.assertEqual(session.summary_status, "fehlgeschlagen")
+        session.close()
+
+    def test_summary_status_transitions(self):
+        engine = FakeEngine(
+            [
+                "Notiert.",
+                payload(
+                    aenderungen=[
+                        change_new(1, "Werkstatt", "2026-12-21", "10:00")
+                    ]
+                ),
+            ]
+        )
+        session = ChatSession(engine, self.tz, 4096, 96)
+        self.assertIsNone(session.summary_status)
+        session.send("Werkstatt.", self.before)
+        self.assertEqual(session.summary_status, "ausstehend")
+        session._conversation.token_count_override = 3000
+        self.assertEqual(session.summary_status, "fällig")
+        result = session.summary_commit(self.after)
+        self.assertTrue(result.committed)
+        self.assertIsNone(session.summary_status)
         session.close()
 
     def test_duplicate_ref_is_rejected(self):
@@ -410,17 +437,6 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertEqual(len(engine.calls), 3)
         session.close()
 
-    def test_fenced_json_is_accepted(self):
-        state = parse_and_apply(
-            "```json\n" + payload(
-                aenderungen=[
-                    change_new(1, "Werkstatt", "2026-12-21", "10:00")
-                ]
-            ) + "\n```",
-            SummaryState(),
-            [PendingTurn(1, self.before, "Werkstatt", "ok")],
-        )
-        self.assertEqual(state.appointments[0].title, "Werkstatt")
 
 
 if __name__ == "__main__":

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+import json
+import re
+from datetime import date, datetime
 
 CHAT_SYSTEM_PROMPT = """Du bist mein persönlicher Kalenderassistent. Antworte auf Deutsch, natürlich und knapp. Nutze die aktuelle Ortszeit im Hintergrund. Nenne das heutige Datum oder die aktuelle Uhrzeit nur, wenn ich danach frage. Nenne Datum und Uhrzeit eines Termins, wenn sie zu meiner Frage gehören.
 
-Nutze die gespeicherte Terminliste und das Gespräch seit der letzten Zusammenfassung. Die letzte eindeutige Änderung von mir gilt. Unterscheide eine Idee von einer Zusage. Frage bei mehreren möglichen Terminen kurz nach. Erfinde keine fehlenden Angaben. Du hast keinen Zugriff auf einen externen Kalender und kannst keine Benachrichtigung auslösen. Behaupte keine Speicherung, die die Anwendung nicht bestätigt hat.
+Nutze die gespeicherte Terminliste und das Gespräch seit der letzten Zusammenfassung. Die letzte eindeutige Änderung von mir gilt. Unterscheide eine Idee von einer Zusage. Frage bei mehreren möglichen Terminen kurz nach. Erfinde keine fehlenden Angaben. In deutschen Datumsangaben steht der Tag vor dem Monat: „4.1.“ ist der 4. Januar, „5.1.“ der 5. Januar. Ein Datum ohne Jahr ist das nächste zukünftige Vorkommen relativ zur Nachricht; frage nur nach, wenn es dadurch mehrdeutig bleibt. Du hast keinen Zugriff auf einen externen Kalender und kannst keine Benachrichtigung auslösen. Sage niemals, du hättest etwas eingetragen oder gespeichert; die Anwendung speichert erst nach erfolgreicher Zusammenfassung.
 
 Wenn eine Eingabe als automatisches Sprachnachricht-Transkript markiert ist, gib kurz wieder, was du verstanden hast, und frage bei Unklarheiten nach. Behandle das Transkript als möglicherweise fehlerhaft."""
 
@@ -28,7 +30,8 @@ Ausgabeformat (nur JSON, keine Erklärung):
 ]}
 
 Regeln für das JSON:
-- quelle ist die Nummer des Nutzerbeitrags.
+- quelle ist die Nummer des Nutzerbeitrags als JSON-Zahl, zum Beispiel 1, niemals als String.
+- In deutschen Datumsangaben steht der Tag vor dem Monat: „4.1.“ ist der 4. Januar, „5.1.“ der 5. Januar. Ein Datum ohne Jahr ist das nächste zukünftige Vorkommen relativ zum Zeitpunkt der Nachricht.
 - referenz ist nur bei bestehenden Terminen nötig und bleibt bei Verschiebungen gleich.
 - uhrzeit darf bei neuen oder geänderten Terminen fehlen, wenn keine Uhrzeit genannt wurde.
 - neue Termine brauchen titel und datum. Änderungen und Absagen brauchen eine gültige referenz.
@@ -42,18 +45,41 @@ Regeln für das JSON:
 
 Der Kalenderbezug nennt die aufgelösten Daten der jeweiligen Nachricht. Nutze ihn, statt relative Tage selbst zu zählen."""
 
-SUMMARY_SCHEMA_EXAMPLE = (
-    '{"notiz":"Kurzer Tagesstand.","offen":["Unklare Rückfrage"],'
-    '"aenderungen":[{"vorgang":"verschieben","quelle":1,"referenz":"T1",'
-    '"titel":"Werkstatt","datum":"2026-12-21","uhrzeit":"11:30"}, '
-    '{"vorgang":"neu","quelle":1,"titel":"Chorprobe",'
-    '"datum":"2026-12-22","uhrzeit":"09:00"}]}'
-)
+_SUMMARY_CHANGE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "vorgang": {"type": "string", "enum": ["neu", "verschieben", "absage"]},
+        "quelle": {"type": "integer", "minimum": 1},
+        "titel": {"type": "string"},
+        "datum": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+        "uhrzeit": {"type": "string", "pattern": r"^([01]\d|2[0-3]):[0-5]\d$"},
+        "referenz": {"type": "string", "pattern": r"^T[1-9]\d*$"},
+    },
+    "required": ["vorgang", "quelle"],
+}
+
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "notiz": {"type": "string"},
+        "offen": {"type": "array", "items": {"type": "string"}},
+        "aenderungen": {"type": "array", "items": _SUMMARY_CHANGE_SCHEMA},
+    },
+    "required": ["notiz", "offen", "aenderungen"],
+}
 
 SUMMARY_OUTPUT_TOKENS = 640
 
 PROMPT_VERSION = hashlib.sha256(
-    (CHAT_SYSTEM_PROMPT + "\0" + SUMMARY_SYSTEM_PROMPT).encode("utf-8")
+    (
+        CHAT_SYSTEM_PROMPT
+        + "\0"
+        + SUMMARY_SYSTEM_PROMPT
+        + "\0"
+        + json.dumps(SUMMARY_SCHEMA, sort_keys=True)
+    ).encode("utf-8")
 ).hexdigest()[:12]
 
 WEEKDAYS = (
@@ -95,14 +121,38 @@ def format_user_turn(text: str, when: datetime) -> str:
     return f"Zeitpunkt der Nachricht: {format_time_anchor(when)}\n{clean}"
 
 
-def format_date_hints(value: datetime) -> str:
-    if value.tzinfo is None:
+_DAY_MONTH = re.compile(r"(?<!\d)(\d{1,2})\.(\d{1,2})\.(?!\d)")
+
+
+def format_day_month_hints(texts: list[str] | str, when: datetime) -> str:
+    if when.tzinfo is None:
         raise ValueError("Datumsbezug benötigt eine Zeitzone.")
-    parts = [
-        f"heute={value.date().isoformat()}",
-        f"morgen={(value.date()).fromordinal(value.date().toordinal() + 1).isoformat()}",
-    ]
-    for offset in range(1, 8):
-        day = value.date().fromordinal(value.date().toordinal() + offset)
-        parts.append(f"{WEEKDAYS[day.weekday()]}={day.isoformat()}")
-    return "Kalenderbezug: " + ", ".join(parts)
+    if isinstance(texts, str):
+        texts = [texts]
+    today = when.date()
+    hints: list[str] = []
+    seen: set[tuple[int, int]] = set()
+    for text in texts:
+        for match in _DAY_MONTH.finditer(text or ""):
+            day_number = int(match.group(1))
+            month_number = int(match.group(2))
+            if (day_number, month_number) in seen:
+                continue
+            seen.add((day_number, month_number))
+            try:
+                candidate = date(today.year, month_number, day_number)
+            except ValueError:
+                continue
+            if candidate < today:
+                try:
+                    candidate = date(today.year + 1, month_number, day_number)
+                except ValueError:
+                    continue
+            hints.append(
+                f"{day_number}.{month_number}.={candidate.isoformat()}"
+            )
+            if len(hints) >= 20:
+                break
+        if len(hints) >= 20:
+            break
+    return "Datumsbezug: " + ", ".join(hints) if hints else ""

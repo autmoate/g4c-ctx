@@ -167,11 +167,20 @@ class FakeEngine:
         self.answers = list(answers)
         self.conversations = []
         self.calls = []
+        self.response_schemas = []
 
-    def new_conversation(self, messages=None, *, system_prompt=None, max_output_tokens=None):
+    def new_conversation(
+        self,
+        messages=None,
+        *,
+        system_prompt=None,
+        max_output_tokens=None,
+        constrained_json=False,
+    ):
         conversation = FakeConversation(self, messages or [])
         conversation.system_prompt = system_prompt
         conversation.max_output_tokens = max_output_tokens
+        conversation.constrained_json = constrained_json
         self.conversations.append(conversation)
         return conversation
 
@@ -181,10 +190,13 @@ class FakeEngine:
     def close_conversation(self, conversation):
         conversation.close()
 
-    def send(self, conversation, text, *, max_output_tokens=None):
+    def send(
+        self, conversation, text, *, max_output_tokens=None, response_schema=None
+    ):
         from modules.gemma import Generation
 
         self.calls.append(text)
+        self.response_schemas.append(response_schema)
         response = conversation.send_message(text)
         return Generation(response.text, 3, False)
 

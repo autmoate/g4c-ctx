@@ -11,6 +11,7 @@ from modules.gemma import GemmaEngine
 from modules.storage import StateStore
 from modules.summary import (
     PendingTurn,
+    SummaryError,
     SummaryPreview,
     SummaryResult,
     SummaryState,
@@ -22,8 +23,20 @@ from modules.summary import (
     unchanged_text,
 )
 
+log = logging.getLogger("g4c_ctx.context")
+
+
 class ContextLimitError(RuntimeError):
     pass
+
+
+SUMMARY_FAILED_TEXT = (
+    "Zusammenfassung gerade nicht möglich. Der bisherige Stand und alle "
+    "Beiträge bleiben erhalten."
+)
+SUMMARY_PREVIEW_FAILED_TEXT = (
+    "Vorschlag gerade nicht möglich. Der Stand bleibt unverändert."
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +92,7 @@ class ChatSession:
         self.output_tokens = output_tokens
         self.auto_summary_tokens = int(context_tokens * auto_summary_ratio)
         self._auto_summary_failed_at = 0
+        self._last_summary_failed = False
         self.key = key or SessionKey(chat_id=0, user_id=0)
         self.store = store or _NullStore()
         self.title = title
@@ -90,12 +104,15 @@ class ChatSession:
         self._conversation = engine.new_conversation()
 
     def _chat_message(self, text: str, when: datetime, speaker: str) -> str:
-        anchor = prompts.format_user_turn(text, when.astimezone(self.timezone))
+        local_when = when.astimezone(self.timezone)
+        anchor = prompts.format_user_turn(text, local_when)
+        hints = prompts.format_day_month_hints(text, local_when)
         return (
             f"Aktueller Nutzer: {speaker}\n"
             "Gespeicherter Stand (Daten):\n"
             + format_state_data(self._state)
             + "\n\n"
+            + (hints + "\n" if hints else "")
             + anchor
         )
 
@@ -128,13 +145,14 @@ class ChatSession:
         if self._auto_summary_failed_at and tokens < self._auto_summary_failed_at + 256:
             return
         try:
-            self.summary_commit(now)
-            self._auto_summary_failed_at = 0
+            result = self.summary_commit(now)
+            if result.committed:
+                self._auto_summary_failed_at = 0
+            else:
+                self._auto_summary_failed_at = tokens
         except Exception as exc:
             self._auto_summary_failed_at = tokens
-            logging.getLogger("g4c_ctx.context").error(
-                "Auto-Summary fehlgeschlagen: %s", type(exc).__name__
-            )
+            log.error("Auto-Summary fehlgeschlagen: %s", type(exc).__name__)
 
     def send(self, text: str, when: datetime, speaker: str = "du") -> TurnResult:
         if when.tzinfo is None:
@@ -172,6 +190,25 @@ class ChatSession:
                 truncated=result.truncated,
             )
 
+    def _summary_failure(
+        self, exc: SummaryError, *, preview: bool
+    ) -> SummaryResult:
+        self._last_summary_failed = True
+        if preview:
+            log.error(
+                "Zusammenfassungsvorschau fehlgeschlagen: %s",
+                type(exc).__name__,
+            )
+        else:
+            self._auto_summary_failed_at = self._conversation.token_count
+            log.error("Zusammenfassung fehlgeschlagen: %s", type(exc).__name__)
+        return SummaryResult(
+            text=SUMMARY_PREVIEW_FAILED_TEXT if preview else SUMMARY_FAILED_TEXT,
+            state=self._state,
+            generated=False,
+            committed=False,
+        )
+
     def summary_preview(self, now: datetime) -> SummaryResult:
         with self._lock:
             key = preview_key(self._state, self._pending)
@@ -190,13 +227,17 @@ class ChatSession:
                     generated=False,
                     committed=False,
                 )
-            proposed = generate_summary(
-                self.engine,
-                self._state,
-                list(self._pending),
-                now,
-                self.context_tokens,
-            )
+            try:
+                proposed = generate_summary(
+                    self.engine,
+                    self._state,
+                    list(self._pending),
+                    now,
+                    self.context_tokens,
+                )
+            except SummaryError as exc:
+                return self._summary_failure(exc, preview=True)
+            self._last_summary_failed = False
             self._preview = SummaryPreview(key=key, state=proposed)
             return SummaryResult(
                 text=preview_text(proposed),
@@ -216,17 +257,20 @@ class ChatSession:
                 )
             key = preview_key(self._state, self._pending)
             generated = False
-            if self._preview is not None and self._preview.key == key:
-                proposed = self._preview.state
-            else:
-                proposed = generate_summary(
-                    self.engine,
-                    self._state,
-                    list(self._pending),
-                    now,
-                    self.context_tokens,
-                )
-                generated = True
+            try:
+                if self._preview is not None and self._preview.key == key:
+                    proposed = self._preview.state
+                else:
+                    proposed = generate_summary(
+                        self.engine,
+                        self._state,
+                        list(self._pending),
+                        now,
+                        self.context_tokens,
+                    )
+                    generated = True
+            except SummaryError as exc:
+                return self._summary_failure(exc, preview=False)
             new_conversation = self.engine.new_conversation()
             try:
                 self.store.save(
@@ -245,6 +289,8 @@ class ChatSession:
             self._pending.clear()
             self._preview = None
             self._state = proposed
+            self._auto_summary_failed_at = 0
+            self._last_summary_failed = False
             self.engine.close_conversation(old_conversation)
             return SummaryResult(
                 text=committed_text(self._state),
@@ -253,29 +299,27 @@ class ChatSession:
                 committed=True,
             )
 
+    def _replace_conversation(self, state: SummaryState) -> None:
+        old_conversation = self._conversation
+        self._conversation = self.engine.new_conversation()
+        self._history.clear()
+        self._pending.clear()
+        self._preview = None
+        self._state = state
+        self._auto_summary_failed_at = 0
+        self._last_summary_failed = False
+        self.engine.close_conversation(old_conversation)
+
     def reset(self) -> None:
         with self._lock:
-            state = self.store.load(self.key.kind, self.key.scope_id)
-            new_conversation = self.engine.new_conversation()
-            old_conversation = self._conversation
-            self._conversation = new_conversation
-            self._history.clear()
-            self._pending.clear()
-            self._preview = None
-            self._state = state
-            self.engine.close_conversation(old_conversation)
+            self._replace_conversation(
+                self.store.load(self.key.kind, self.key.scope_id)
+            )
 
     def deleteall(self) -> None:
         with self._lock:
             self.store.delete(self.key.kind, self.key.scope_id)
-            new_conversation = self.engine.new_conversation()
-            old_conversation = self._conversation
-            self._conversation = new_conversation
-            self._history.clear()
-            self._pending.clear()
-            self._preview = None
-            self._state = SummaryState()
-            self.engine.close_conversation(old_conversation)
+            self._replace_conversation(SummaryState())
 
     def close(self) -> None:
         with self._lock:
@@ -295,6 +339,17 @@ class ChatSession:
     def pending_count(self) -> int:
         with self._lock:
             return len(self._pending)
+
+    @property
+    def summary_status(self) -> str | None:
+        with self._lock:
+            if not self._pending:
+                return None
+            if self._last_summary_failed:
+                return "fehlgeschlagen"
+            if self._conversation.token_count >= self.auto_summary_tokens:
+                return "fällig"
+            return "ausstehend"
 
     @property
     def state(self) -> SummaryState:

@@ -67,36 +67,31 @@ class SummaryResult:
     committed: bool
 
 
-def format_state_data(state: SummaryState) -> str:
-    lines = [f"Notiz: {state.note or 'keine'}"]
-    lines.append(
-        "Offen: " + ("; ".join(state.open_points) if state.open_points else "keine")
-    )
-    lines.append("Termine:")
+def _format_state(state: SummaryState, *, data: bool) -> str:
+    lines = [
+        f"Notiz: {state.note or 'keine'}",
+        "Offen: "
+        + ("; ".join(state.open_points) if state.open_points else "keine"),
+        "Termine:",
+    ]
     if not state.appointments:
         lines.append("- keine")
     for item in state.ordered():
         clock = item.time.strftime("%H:%M") if item.time else "Uhrzeit offen"
+        day = item.date.isoformat() if data else item.date.strftime("%d.%m.%Y")
         lines.append(
-            f"- {item.ref} | {item.date.isoformat()} | {clock} | {item.title} | {item.owner or 'Unbekannt'}"
+            f"- {item.ref} | {day} | {clock} | {item.title} | "
+            f"{item.owner or 'Unbekannt'}"
         )
     return "\n".join(lines)
+
+
+def format_state_data(state: SummaryState) -> str:
+    return _format_state(state, data=True)
 
 
 def format_state_text(state: SummaryState) -> str:
-    lines = [f"Notiz: {state.note or 'keine'}"]
-    lines.append(
-        "Offen: " + ("; ".join(state.open_points) if state.open_points else "keine")
-    )
-    lines.append("Termine:")
-    if not state.appointments:
-        lines.append("- keine")
-    for item in state.ordered():
-        clock = item.time.strftime("%H:%M") if item.time else "Uhrzeit offen"
-        lines.append(
-            f"- {item.ref} | {item.date.strftime('%d.%m.%Y')} | {clock} | {item.title} | {item.owner or 'Unbekannt'}"
-        )
-    return "\n".join(lines)
+    return _format_state(state, data=False)
 
 
 def preview_text(state: SummaryState) -> str:
@@ -133,12 +128,21 @@ def _summary_user_prompt(
 ) -> str:
     lines = [
         f"Zeitpunkt der Zusammenfassung: {prompts.format_time_anchor(now)}",
-        "",
-        "Bisheriger Stand:",
-        format_state_data(state),
-        "",
-        "Neue Nutzerbeiträge seit dem letzten Stand:",
     ]
+    hints = prompts.format_day_month_hints(
+        [turn.text for turn in pending], now
+    )
+    if hints:
+        lines.append(hints)
+    lines.extend(
+        [
+            "",
+            "Bisheriger Stand:",
+            format_state_data(state),
+            "",
+            "Neue Nutzerbeiträge seit dem letzten Stand:",
+        ]
+    )
     if not pending:
         lines.append("- keine")
     for turn in pending:
@@ -165,6 +169,7 @@ def generate_summary(
     conversation = engine.new_conversation(
         system_prompt=prompts.SUMMARY_SYSTEM_PROMPT,
         max_output_tokens=max_output,
+        constrained_json=True,
     )
     try:
         prompt_tokens = engine.prompt_tokens(conversation, prompt)
@@ -174,7 +179,10 @@ def generate_summary(
             )
         try:
             generated = engine.send(
-                conversation, prompt, max_output_tokens=max_output
+                conversation,
+                prompt,
+                max_output_tokens=max_output,
+                response_schema=prompts.SUMMARY_SCHEMA,
             )
         except Exception as exc:
             raise SummaryError("Die Zusammenfassung konnte nicht erzeugt werden.") from exc
@@ -188,17 +196,8 @@ def generate_summary(
 
 
 def _json_object(raw: str) -> dict:
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        if text.rstrip().endswith("```"):
-            text = text.rstrip()[:-3]
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end < start:
-        raise SummaryError("Die Modellantwort enthält kein JSON-Objekt.")
     try:
-        value = json.loads(text[start : end + 1])
+        value = json.loads((raw or "").strip())
     except (json.JSONDecodeError, TypeError) as exc:
         raise SummaryError("Die Modellantwort ist kein gültiges JSON.") from exc
     if not isinstance(value, dict):
@@ -222,34 +221,28 @@ def _clean_text(value, label: str, limit: int) -> str:
 
 
 def _parse_date(value, label: str) -> date:
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        raise SummaryError(f"{label} ist kein gültiges Datum.")
     try:
         return date.fromisoformat(value)
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise SummaryError(f"{label} ist kein gültiges Datum.") from exc
 
 
 def _parse_clock(value, label: str) -> time | None:
     if value in (None, ""):
         return None
-    if not isinstance(value, str) or not re.fullmatch(r"\d{2}:\d{2}", value):
-        raise SummaryError(f"{label} ist keine gültige Uhrzeit.")
     try:
         return time.fromisoformat(value)
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise SummaryError(f"{label} ist keine gültige Uhrzeit.") from exc
 
 
 def _operation(value) -> str:
-    if not isinstance(value, str):
-        raise SummaryError("vorgang fehlt.")
-    op = value.strip().lower()
-    if op in {"neu", "new", "create"}:
+    op = value.strip().lower() if isinstance(value, str) else ""
+    if op == "neu":
         return "neu"
-    if op in {"aendern", "ändern", "verschieben", "update", "move"}:
+    if op == "verschieben":
         return "aendern"
-    if op in {"absage", "absagen", "loeschen", "löschen", "delete", "cancel"}:
+    if op == "absage":
         return "absage"
     raise SummaryError("Unbekannter Vorgang.")
 
