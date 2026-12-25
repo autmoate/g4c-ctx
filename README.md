@@ -79,8 +79,8 @@ Ganzzahlwert, startet die Anwendung nicht.
 - `/reset` löscht Verlauf und unkonsolidierte Beiträge und lädt den gespeicherten
   Stand neu. Die Datei wird nicht gelöscht.
 - `/status` zeigt nur Anzahl, offene Beiträge und Terminanzahl.
-- `/summary preview` zeigt einen Vorschlag mit Notiz, offenen Punkten und
-  chronologischer Terminliste, ohne den Stand zu ändern.
+- `/summary preview` zeigt einen Vorschlag mit chronologischer Terminliste,
+  ohne den Stand zu ändern.
 - `/summary` übernimmt bei unveränderten Beiträgen die letzte Vorschau ohne
   neue Modellgenerierung. Sonst wird einmal konsolidiert und der gespeicherte
   Stand angezeigt.
@@ -88,6 +88,14 @@ Ganzzahlwert, startet die Anwendung nicht.
   `/deleteall confirm` innerhalb von 120 Sekunden.
 - Dauert eine Antwort länger als 9 Sekunden, erscheint „Einen Moment…“ und wird
   nach Abschluss durch die Antwort ersetzt. In Gruppen nur bei Fragen/Befehlen.
+- Antworten und `/summary` werden als einfacher Telegram-Text ohne Markdown
+  ausgegeben. Interne Referenzen wie `T1` bleiben im gespeicherten Stand und im
+  Summary-Prompt, erscheinen aber nicht in der Nutzerausgabe.
+- Reine Zeitraumlisten (`heute`, `diese Woche`, `nächsten Monat`, `dieses Jahr`,
+  `letzte Woche`, ...) werden deterministisch aus dem gespeicherten Stand
+  beantwortet. Vergangene Termine bleiben gespeichert, sind aber nicht im
+  Chat- oder Summary-Kontext und werden in der normalen Summary-Anzeige
+  ausgeblendet; explizite Vergangenheitszeiträume funktionieren.
 
 In Gruppen ist der Kalender gemeinsam: alle erlaubten Mitglieder lesen und
 ändern denselben Gruppenstand. Jeder Termin trägt den Namen des ursprünglichen
@@ -101,10 +109,10 @@ geprüft. Bei ungültiger oder abgeschnittener Modellantwort bleiben der bisheri
 Stand und alle unkonsolidierten Beiträge erhalten.
 
 Sprachnachrichten werden nach der Freigabe lokal mit FFmpeg nach 16 kHz mono
-konvertiert und über Parakeet transkribiert. Das Transkript geht als
-möglicherweise fehlerhafte Eingabe an Gemma; Gemma gibt kurz wieder, was es
-verstanden hat, und fragt bei Unklarheiten nach. Keine statische Transkript-
-bestätigung. Dokumente und TTS sind noch nicht aktiv.
+konvertiert und über Parakeet transkribiert. Das Transkript wird direkt als
+Textnachricht an Gemma gegeben; es gibt keinen zusätzlichen Wrapper-Prompt.
+Gemma antwortet normal und fragt bei Unklarheiten nach. Dokumente und TTS sind
+noch nicht aktiv.
 
 Der Chatverlauf und unkonsolidierte Nachrichten liegen nur im RAM; nach einem
 Neustart ist nur der letzte gespeicherte Summary-Stand da.
@@ -135,8 +143,9 @@ Dateien liegen unter `STATE_DIR/summaries/`:
 - `summary_group_<id>.md` für Gruppen,
 - jeweils mit `*.md.bak` als vorheriger Stand.
 
-Die Dateien sind Markdown und enthalten die User-/Gruppen-ID im Titel, Notiz,
-offene Punkte und Terminzeilen. Sie werden nicht versioniert. Schreiben erfolgt
+Die Dateien sind Markdown und enthalten die User-/Gruppen-ID im Titel und
+Terminzeilen. Ältere Notiz-/Offen-Abschnitte werden noch gelesen, aber nicht
+mehr vom Modell erzeugt. Sie werden nicht versioniert. Schreiben erfolgt
 atomar; bei defekter Hauptdatei wird das Backup versucht. Ist beides unlesbar,
 blockiert der Bot den Zugriff, statt still zu überschreiben.
 

@@ -6,7 +6,8 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 
-from modules import prompts
+from modules import dates, prompts
+from modules.formatting import plain_telegram_text
 from modules.gemma import GemmaEngine
 from modules.storage import StateStore
 from modules.summary import (
@@ -16,7 +17,8 @@ from modules.summary import (
     SummaryResult,
     SummaryState,
     committed_text,
-    format_state_data,
+    format_state_text,
+    format_window,
     generate_summary,
     preview_key,
     preview_text,
@@ -110,7 +112,9 @@ class ChatSession:
         return (
             f"Aktueller Nutzer: {speaker}\n"
             "Gespeicherter Stand (Daten):\n"
-            + format_state_data(self._state)
+            + format_state_text(
+                self._state, from_date=local_when.date()
+            )
             + "\n\n"
             + (hints + "\n" if hints else "")
             + anchor
@@ -152,7 +156,7 @@ class ChatSession:
                 self._auto_summary_failed_at = tokens
         except Exception as exc:
             self._auto_summary_failed_at = tokens
-            log.error("Auto-Summary fehlgeschlagen: %s", type(exc).__name__)
+            log.error("Auto-Summary fehlgeschlagen: %s", exc)
 
     def send(self, text: str, when: datetime, speaker: str = "du") -> TurnResult:
         if when.tzinfo is None:
@@ -160,6 +164,32 @@ class ChatSession:
         local_when = when.astimezone(self.timezone)
         with self._lock:
             self._maybe_auto_summary(local_when)
+            window = dates.detect_window(text, local_when)
+            if window is not None and dates.is_list_query(text):
+                answer = format_window(
+                    self._state,
+                    window,
+                    include_owner=self.key.kind == "group",
+                )
+                if self._pending:
+                    answer += (
+                        f"\n\nHinweis: {len(self._pending)} neue Beiträge "
+                        "sind noch nicht zusammengefasst."
+                    )
+                answer = plain_telegram_text(answer)
+                self._history.extend(
+                    [
+                        {"role": "user", "content": text.strip()},
+                        {"role": "assistant", "content": answer},
+                    ]
+                )
+                self._rebuild()
+                return TurnResult(
+                    text=answer,
+                    trimmed=False,
+                    output_tokens=0,
+                    truncated=False,
+                )
             message = self._chat_message(text, local_when, speaker)
             trimmed = self._fit(message)
             try:
@@ -167,10 +197,11 @@ class ChatSession:
             except Exception:
                 self._rebuild()
                 raise
+            output_text = plain_telegram_text(result.text)
             self._history.extend(
                 [
                     {"role": "user", "content": message},
-                    {"role": "assistant", "content": result.text},
+                    {"role": "assistant", "content": output_text},
                 ]
             )
             self._pending.append(
@@ -178,13 +209,12 @@ class ChatSession:
                     number=len(self._pending) + 1,
                     when=local_when,
                     text=text.strip(),
-                    answer=result.text,
                     speaker=speaker,
                 )
             )
             self._preview = None
             return TurnResult(
-                text=result.text,
+                text=output_text,
                 trimmed=trimmed,
                 output_tokens=result.output_tokens,
                 truncated=result.truncated,
@@ -197,11 +227,11 @@ class ChatSession:
         if preview:
             log.error(
                 "Zusammenfassungsvorschau fehlgeschlagen: %s",
-                type(exc).__name__,
+                exc,
             )
         else:
             self._auto_summary_failed_at = self._conversation.token_count
-            log.error("Zusammenfassung fehlgeschlagen: %s", type(exc).__name__)
+            log.error("Zusammenfassung fehlgeschlagen: %s", exc)
         return SummaryResult(
             text=SUMMARY_PREVIEW_FAILED_TEXT if preview else SUMMARY_FAILED_TEXT,
             state=self._state,
@@ -214,7 +244,7 @@ class ChatSession:
             key = preview_key(self._state, self._pending)
             if not self._pending:
                 return SummaryResult(
-                    text=unchanged_text(self._state),
+                    text=unchanged_text(self._state, from_date=now.date()),
                     state=self._state,
                     generated=False,
                     committed=False,
@@ -222,7 +252,7 @@ class ChatSession:
             if self._preview is not None and self._preview.key == key:
                 state = self._preview.state
                 return SummaryResult(
-                    text=preview_text(state),
+                    text=preview_text(state, from_date=now.date()),
                     state=state,
                     generated=False,
                     committed=False,
@@ -240,7 +270,7 @@ class ChatSession:
             self._last_summary_failed = False
             self._preview = SummaryPreview(key=key, state=proposed)
             return SummaryResult(
-                text=preview_text(proposed),
+                text=preview_text(proposed, from_date=now.date()),
                 state=proposed,
                 generated=True,
                 committed=False,
@@ -250,7 +280,7 @@ class ChatSession:
         with self._lock:
             if not self._pending:
                 return SummaryResult(
-                    text=unchanged_text(self._state),
+                    text=unchanged_text(self._state, from_date=now.date()),
                     state=self._state,
                     generated=False,
                     committed=False,
@@ -293,7 +323,7 @@ class ChatSession:
             self._last_summary_failed = False
             self.engine.close_conversation(old_conversation)
             return SummaryResult(
-                text=committed_text(self._state),
+                text=committed_text(self._state, from_date=now.date()),
                 state=self._state,
                 generated=generated,
                 committed=True,
@@ -429,7 +459,7 @@ class ChatManager:
                     count += 1
             except Exception as exc:
                 logging.getLogger("g4c_ctx.scheduler").error(
-                    "Tageskonsolidierung fehlgeschlagen: %s", type(exc).__name__
+                    "Tageskonsolidierung fehlgeschlagen: %s", exc
                 )
         return count
 

@@ -47,13 +47,18 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
   alle erlaubten Mitglieder lesen und schreiben, Owner-Label je Termin.
 - Gruppen: Mention, Reply und Befehle bleiben erlaubt. Aussagen werden mit ✅
   quittiert; Fragen/Befehle erhalten Text. Keine automatischen Gruppenposts.
-- Voice: privat direkt; in Gruppen nur als Reply auf den Bot. Transkript geht als
-  möglicherweise fehlerhafte Eingabe an Gemma und wird dort im Dialog
-  zusammengefasst/korrigiert.
+- Voice: privat direkt; in Gruppen nur als Reply auf den Bot. Das Transkript wird
+  als normale Textnachricht an Gemma gegeben, ohne Wrapper-Prompt.
 - Parakeet-Worker: `scripts/parakeet_worker.py`; `PARAKEET_PRELOAD=1` lädt ihn
   beim Prozessstart, sonst on-demand.
-- Summary prüft Quellen, Referenzen, Datum, Uhrzeit und Konflikte; die Anwendung
-  vergibt Terminreferenzen. Vorschau ändert nichts.
+- Reine Zeitraumlisten (`heute`, `diese Woche`, `nächsten Monat`, `dieses Jahr`,
+  `letzte Woche`, ...) beantwortet die Anwendung deterministisch; Chat und
+  Rückfragen gehen weiter über das Modell. Vergangene Termine bleiben gespeichert,
+  werden aber nicht in Chat-/Summary-Prompts gegeben und in der normalen
+  Summary-Anzeige ausgeblendet.
+- Summary extrahiert nur Terminänderungen; Notiz/Offen werden nicht mehr vom
+  Modell erzeugt. Sie prüft Quellen, Referenzen, Datum, Uhrzeit und Konflikte;
+  die Anwendung vergibt Terminreferenzen. Vorschau ändert nichts.
 - Inhaltliche Qualität des Originalmodells für Summary-JSON ist begrenzt; der
   erste echte Lauf war nicht zuverlässig. `/summary preview` prüfen.
 

@@ -12,8 +12,8 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from modules.config import Config
 from modules.context import ChatManager, ContextLimitError, SessionKey
+from modules.formatting import plain_telegram_text
 from modules.gemma import GemmaEngine
-from modules.prompts import VOICE_TRANSCRIPT_PREFIX
 from modules.scheduler import daily_summary_loop
 from modules.stt import SttError, SttManager
 from modules.storage import StateError, StateStore
@@ -153,14 +153,14 @@ def _looks_like_question(text: str) -> bool:
         re.search(
             r"\b(was|wann|wo|wer|wie|welche|welcher|welches|hast|habe|hat|"
             r"kannst|kann|könnte|gibt|ist|sind|muss|müssen|soll|sollen|"
-            r"sag|zeig|nenne|liste|fass|erzähl|erzaehl)\b",
+            r"sag|zeig|nenne|liste|termine|kalender|fass|erzähl|erzaehl)\b",
             clean,
         )
     )
 
 
 async def _deliver_result(message, text: str, status=None) -> None:
-    chunks = _split_text(text)
+    chunks = _split_text(plain_telegram_text(text))
     if not chunks:
         if status is not None:
             await status.edit_text("Fertig.")
@@ -474,11 +474,6 @@ async def _handle_audio(
             "Ich habe nichts verstanden. Bitte sprich noch einmal deutlich."
         )
         return
-    voice_text = (
-        f"{VOICE_TRANSCRIPT_PREFIX}\n{transcript}\n\n"
-        "Bitte gib kurz wieder, was du verstanden hast, und frage bei "
-        "Unklarheiten nach."
-    )
     label = directory.label(user)
     result, status = await _handle_text(
         update,
@@ -487,7 +482,7 @@ async def _handle_audio(
         "",
         label,
         allow_status=True,
-        text_override=voice_text,
+        text_override=transcript,
     )
     if result is None:
         return

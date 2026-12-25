@@ -1,9 +1,13 @@
+import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime, time
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from modules.context import ChatManager, ChatSession, SessionKey
+from modules.formatting import plain_telegram_text
+from modules.storage import StateStore
+from modules.summary import Appointment, SummaryState
 from modules.telegram_bot import _key as _key_for_test
 from modules.telegram_bot import (
     _command_for_me,
@@ -112,7 +116,35 @@ class AccessTests(unittest.TestCase):
     def test_group_question_detection(self):
         self.assertTrue(_looks_like_question("Was steht morgen an?"))
         self.assertTrue(_looks_like_question("Zeig mir den Kalender"))
+        self.assertTrue(_looks_like_question("Termine diese Woche"))
         self.assertFalse(_looks_like_question("Werkstatt fällt aus."))
+
+    def test_plain_telegram_text_removes_markdown_and_refs(self):
+        raw = (
+            "Hier sind deine Termine:\n\n"
+            "*   **05.01.2027:**\n"
+            "    *   15:30 Uhr: Arzt (Termin T3)\n"
+            "    *   19:00 Uhr: Chorprobe (Termin T2)\n"
+            "*   **06.01.2027:**\n"
+            "    *   Messe (bis 07.01.2027) (Termin T4)\n"
+        )
+        expected = (
+            "Hier sind deine Termine:\n\n"
+            "05.01.2027\n"
+            "• 15:30 Uhr: Arzt\n"
+            "• 19:00 Uhr: Chorprobe\n"
+            "06.01.2027\n"
+            "• Messe (bis 07.01.2027)"
+        )
+        self.assertEqual(plain_telegram_text(raw), expected)
+
+    def test_false_storage_claim_is_replaced(self):
+        raw = "Ich habe diese Termine zu Ihrer Liste hinzugefügt."
+        self.assertEqual(
+            plain_telegram_text(raw),
+            "Ich habe es vorgemerkt. Gespeichert wird erst nach der "
+            "Zusammenfassung.",
+        )
 
     def test_commands_for_another_bot_are_ignored(self):
         self.assertEqual(_command_for_me("/status", "helper"), "/status")
@@ -163,8 +195,9 @@ class FakeConversation:
 
 
 class FakeEngine:
-    def __init__(self, answers):
+    def __init__(self, answers, truncated=None):
         self.answers = list(answers)
+        self.truncated = list(truncated or [])
         self.conversations = []
         self.calls = []
         self.response_schemas = []
@@ -198,13 +231,92 @@ class FakeEngine:
         self.calls.append(text)
         self.response_schemas.append(response_schema)
         response = conversation.send_message(text)
-        return Generation(response.text, 3, False)
+        truncated = self.truncated.pop(0) if self.truncated else False
+        return Generation(response.text, 640 if truncated else 3, truncated)
 
 
 class ContextTests(unittest.TestCase):
     def setUp(self):
         self.tz = ZoneInfo("Europe/Berlin")
         self.when = datetime(2026, 12, 20, 23, 58, tzinfo=self.tz)
+
+    def test_assistant_answer_is_cleaned(self):
+        engine = FakeEngine(["**Antwort** mit T1 (Termin T1)."])
+        session = ChatSession(engine, self.tz, 4096, 320)
+        result = session.send("Frage", self.when)
+        self.assertEqual(result.text, "Antwort mit.")
+        self.assertEqual(session._history[-1]["content"], "Antwort mit.")
+        session.close()
+
+
+    def test_period_list_is_deterministic_and_excludes_other_weeks(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
+        state = SummaryState(
+            appointments=(
+                Appointment("T1", "Arzt", date(2026, 12, 22), time(9, 0), 1, "Alice"),
+                Appointment("T2", "Chor", date(2026, 12, 23), time(19, 0), 1, "Alice"),
+                Appointment("T3", "Museum", date(2027, 1, 4), time(10, 0), 1, "Alice"),
+                Appointment("T4", "Alt", date(2026, 12, 15), time(10, 0), 1, "Alice"),
+            ),
+            next_ref=5,
+            version=1,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            store.save("user", 11, state, title="Kalender", when=now)
+            engine = FakeEngine([])
+            session = ChatSession(
+                engine,
+                self.tz,
+                4096,
+                96,
+                key=SessionKey(1, 11),
+                store=store,
+            )
+            result = session.send(
+                "Zeigst du mir mal die Termine für diese Woche?", now
+            )
+            self.assertEqual(engine.calls, [])
+            self.assertIn("Arzt", result.text)
+            self.assertIn("Chor", result.text)
+            self.assertNotIn("Museum", result.text)
+            self.assertNotIn("Alt", result.text)
+            self.assertNotIn("T1", result.text)
+            self.assertNotIn("*", result.text)
+            past = session.send(
+                "Zeigst du mir die Termine von letzter Woche?", now
+            )
+            self.assertIn("Alt", past.text)
+            self.assertNotIn("Arzt", past.text)
+            session.close()
+
+    def test_model_context_omits_past_appointments(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
+        state = SummaryState(
+            appointments=(
+                Appointment("T1", "Alt", date(2026, 12, 15), time(9, 0), 1, "Alice"),
+                Appointment("T2", "Neu", date(2026, 12, 26), time(9, 0), 1, "Alice"),
+            ),
+            next_ref=3,
+            version=1,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            store.save("user", 11, state, title="Kalender", when=now)
+            engine = FakeEngine(["Antwort"])
+            session = ChatSession(
+                engine,
+                self.tz,
+                4096,
+                96,
+                key=SessionKey(1, 11),
+                store=store,
+            )
+            session.send("Was ist mit dem Arzt?", now)
+            prompt = engine.calls[0]
+            self.assertIn("Neu", prompt)
+            self.assertNotIn("Alt", prompt)
+            session.close()
 
     def test_roles_include_previous_assistant_turn(self):
         engine = FakeEngine(["Erste Antwort", "Zweite Antwort"])

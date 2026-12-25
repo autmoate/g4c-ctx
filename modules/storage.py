@@ -17,10 +17,21 @@ _TERM = re.compile(
     r"^- (?P<ref>T[1-9]\d*) \| (?P<date>\d{4}-\d{2}-\d{2}) \| "
     r"(?P<time>[0-2]\d:[0-5]\d|offen) \| (?P<title>.*?) \| (?P<owner>.*)$"
 )
+_STATE_VERSION = re.compile(r"^<!-- g4c-state-version: (\d+) -->$", re.MULTILINE)
+_NEXT_REF = re.compile(r"^<!-- g4c-next-ref: (\d+) -->$", re.MULTILINE)
 
 
 class StateError(RuntimeError):
     pass
+
+
+def _one_line(value: str) -> str:
+    return " ".join((value or "").split())
+
+
+def _note_line(value: str) -> str:
+    clean = _one_line(value)
+    return clean.lstrip("#").strip() if clean.startswith("#") else clean
 
 
 def _escape(value: str) -> str:
@@ -121,22 +132,25 @@ def _render(
     state: SummaryState, *, title: str, scope_id: int, when: datetime
 ) -> str:
     lines = [
-        f"# {title} ({scope_id})",
+        f"# {_one_line(title)} ({scope_id})",
         "<!-- g4c-version: 1 -->",
+        f"<!-- g4c-state-version: {state.version} -->",
+        f"<!-- g4c-next-ref: {state.next_ref} -->",
         f"Stand: {when.strftime('%Y-%m-%d %H:%M')}",
         "",
         "## Notiz",
-        state.note or "",
+        _note_line(state.note),
         "",
         "## Offen",
     ]
-    lines.extend(f"- {_escape(item)}" for item in state.open_points)
+    lines.extend(f"- {_escape(_one_line(item))}" for item in state.open_points)
     lines.extend(["", "## Termine"])
     for item in state.ordered():
         clock = item.time.strftime("%H:%M") if item.time else "offen"
         lines.append(
             f"- {item.ref} | {item.date.isoformat()} | {clock} | "
-            f"{_escape(item.title)} | {_escape(item.owner or 'Unbekannt')}"
+            f"{_escape(_one_line(item.title))} | "
+            f"{_escape(_one_line(item.owner or 'Unbekannt'))}"
         )
     return "\n".join(lines) + "\n"
 
@@ -144,11 +158,19 @@ def _render(
 def _parse(text: str) -> SummaryState:
     if "<!-- g4c-version: 1 -->" not in text:
         raise StateError("Unbekanntes Summary-Format.")
+    version_match = _STATE_VERSION.search(text)
+    stored_version = int(version_match.group(1)) if version_match else 0
+    next_match = _NEXT_REF.search(text)
+    stored_next = int(next_match.group(1)) if next_match else 0
     sections: dict[str, list[str]] = {}
     current: str | None = None
+    headings = {"## Notiz": "Notiz", "## Offen": "Offen", "## Termine": "Termine"}
     for line in text.splitlines():
-        if line.startswith("## "):
-            current = line[3:].strip()
+        heading = headings.get(line.rstrip())
+        if heading is not None:
+            if heading in sections:
+                raise StateError("Summary-Abschnitt ist doppelt.")
+            current = heading
             sections[current] = []
             continue
         if current is not None:
@@ -190,11 +212,14 @@ def _parse(text: str) -> SummaryState:
         appointments.append(
             Appointment(ref=ref, title=title, date=day, time=clock, source=0, owner=owner)
         )
-    next_ref = max((int(item.ref[1:]) for item in appointments), default=0) + 1
+    next_ref = max(
+        max((int(item.ref[1:]) for item in appointments), default=0) + 1,
+        stored_next,
+    )
     return SummaryState(
         note=note,
         open_points=open_points,
         appointments=tuple(sorted(appointments, key=lambda item: item.sort_key())),
         next_ref=next_ref,
-        version=0,
+        version=stored_version,
     )
