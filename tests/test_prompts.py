@@ -92,6 +92,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("technischen Termin-IDs", prompts.CHAT_SYSTEM_PROMPT)
         self.assertIn("• ", prompts.CHAT_SYSTEM_PROMPT)
         self.assertIn("keine Erinnerungen", prompts.CHAT_SYSTEM_PROMPT)
+        self.assertIn("Ganztägig", prompts.CHAT_SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":

@@ -257,8 +257,9 @@ class ContextTests(unittest.TestCase):
                 Appointment("T2", "Chor", date(2026, 12, 23), time(19, 0), 1, "Alice"),
                 Appointment("T3", "Museum", date(2027, 1, 4), time(10, 0), 1, "Alice"),
                 Appointment("T4", "Alt", date(2026, 12, 15), time(10, 0), 1, "Alice"),
+                Appointment("T5", "Feiertag", date(2026, 12, 25), None, 1, "Alice"),
             ),
-            next_ref=5,
+            next_ref=6,
             version=1,
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -279,6 +280,8 @@ class ContextTests(unittest.TestCase):
             self.assertEqual(engine.calls, [])
             self.assertIn("Arzt", result.text)
             self.assertIn("Chor", result.text)
+            self.assertIn("Feiertag", result.text)
+            self.assertIn("Ganztägig", result.text)
             self.assertNotIn("Museum", result.text)
             self.assertNotIn("Alt", result.text)
             self.assertNotIn("T1", result.text)
@@ -317,6 +320,21 @@ class ContextTests(unittest.TestCase):
             self.assertIn("Neu", prompt)
             self.assertNotIn("Alt", prompt)
             session.close()
+
+
+    def test_period_list_hint_uses_singular_for_one_pending_turn(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
+        engine = FakeEngine(["Antwort"])
+        session = ChatSession(engine, self.tz, 4096, 96)
+        session.send("Werkstatt morgen.", now)
+        result = session.send(
+            "Zeigst du mir die Termine für diese Woche?", now
+        )
+        self.assertIn(
+            "1 neuer Beitrag ist noch nicht zusammengefasst", result.text
+        )
+        self.assertNotIn("1 neue Beiträge", result.text)
+        session.close()
 
     def test_roles_include_previous_assistant_turn(self):
         engine = FakeEngine(["Erste Antwort", "Zweite Antwort"])

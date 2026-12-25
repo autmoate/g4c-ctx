@@ -172,7 +172,7 @@ class SummaryFlowTests(unittest.TestCase):
         session = ChatSession(engine, self.tz, 4096, 96)
         session.send("Werkstatt am 21.", self.before)
         result = session.summary_commit(self.after)
-        self.assertIn("Uhrzeit offen", result.text)
+        self.assertIn("Ganztägig", result.text)
         self.assertIsNone(session.state.appointments[0].time)
         session.close()
 

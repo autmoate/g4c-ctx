@@ -113,7 +113,9 @@ class ChatSession:
             f"Aktueller Nutzer: {speaker}\n"
             "Gespeicherter Stand (Daten):\n"
             + format_state_text(
-                self._state, from_date=local_when.date()
+                self._state,
+                from_date=local_when.date(),
+                include_owner=self.key.kind == "group",
             )
             + "\n\n"
             + (hints + "\n" if hints else "")
@@ -172,10 +174,17 @@ class ChatSession:
                     include_owner=self.key.kind == "group",
                 )
                 if self._pending:
-                    answer += (
-                        f"\n\nHinweis: {len(self._pending)} neue Beiträge "
-                        "sind noch nicht zusammengefasst."
-                    )
+                    count = len(self._pending)
+                    if count == 1:
+                        answer += (
+                            "\n\nHinweis: 1 neuer Beitrag ist noch nicht "
+                            "zusammengefasst."
+                        )
+                    else:
+                        answer += (
+                            f"\n\nHinweis: {count} neue Beiträge sind noch "
+                            "nicht zusammengefasst."
+                        )
                 answer = plain_telegram_text(answer)
                 self._history.extend(
                     [

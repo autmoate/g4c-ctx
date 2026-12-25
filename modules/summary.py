@@ -145,6 +145,7 @@ def _format_state(
     data: bool,
     refs: bool,
     from_date: date | None = None,
+    include_owner: bool = False,
 ) -> str:
     lines = ["Termine:"]
     appointments = state.ordered()
@@ -155,13 +156,16 @@ def _format_state(
     if not appointments:
         lines.append("- keine")
     for item in appointments:
-        clock = item.time.strftime("%H:%M") if item.time else "Uhrzeit offen"
+        clock = item.time.strftime("%H:%M") if item.time else "Ganztägig"
         day = item.date.isoformat() if data else item.date.strftime("%d.%m.%Y")
-        prefix = f"- {item.ref} | " if refs else "• "
-        lines.append(
-            f"{prefix}{day} | {clock} | {item.title} | "
-            f"{item.owner or 'Unbekannt'}"
-        )
+        if refs:
+            lines.append(
+                f"- {item.ref} | {day} | {clock} | {item.title} | "
+                f"{item.owner or 'Unbekannt'}"
+            )
+            continue
+        owner = f" ({item.owner})" if include_owner and item.owner else ""
+        lines.append(f"• {day}, {clock}: {item.title}{owner}")
     return "\n".join(lines)
 
 def format_state_data(
@@ -173,10 +177,17 @@ def format_state_data(
 
 
 def format_state_text(
-    state: SummaryState, *, from_date: date | None = None
+    state: SummaryState,
+    *,
+    from_date: date | None = None,
+    include_owner: bool = False,
 ) -> str:
     return _format_state(
-        state, data=False, refs=False, from_date=from_date
+        state,
+        data=False,
+        refs=False,
+        from_date=from_date,
+        include_owner=include_owner,
     )
 
 
@@ -197,7 +208,7 @@ def format_window(
         if item.date != current:
             lines.extend(["", item.date.strftime("%d.%m.%Y")])
             current = item.date
-        clock = f"{item.time:%H:%M} Uhr: " if item.time else ""
+        clock = f"{item.time:%H:%M} Uhr: " if item.time else "Ganztägig: "
         owner = f" ({item.owner})" if include_owner and item.owner else ""
         lines.append(f"• {clock}{item.title}{owner}")
     return plain_telegram_text("\n".join(lines))
