@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import os
 import shutil
 import subprocess
@@ -15,96 +14,6 @@ from pathlib import Path
 
 class SttError(RuntimeError):
     pass
-
-
-_ORDINALS = {
-    "erst": 1,
-    "zweit": 2,
-    "dritt": 3,
-    "viert": 4,
-    "fünft": 5,
-    "sechst": 6,
-    "siebt": 7,
-    "siebent": 7,
-    "acht": 8,
-    "neunt": 9,
-    "zehnt": 10,
-    "elft": 11,
-    "zwölft": 12,
-    "dreizehnt": 13,
-    "vierzehnt": 14,
-    "fünfzehnt": 15,
-    "sechzehnt": 16,
-    "siebzehnt": 17,
-    "achtzehnt": 18,
-    "neunzehnt": 19,
-    "zwanzigst": 20,
-    "einundzwanzigst": 21,
-    "zweiundzwanzigst": 22,
-    "dreiundzwanzigst": 23,
-    "vierundzwanzigst": 24,
-    "fünfundzwanzigst": 25,
-    "sechsundzwanzigst": 26,
-    "siebenundzwanzigst": 27,
-    "achtundzwanzigst": 28,
-    "neunundzwanzigst": 29,
-    "dreißigst": 30,
-    "dreissigst": 30,
-    "einunddreißigst": 31,
-    "einunddreissigst": 31,
-}
-_MONTHS = {
-    "januar": 1,
-    "jänner": 1,
-    "jaenner": 1,
-    "februar": 2,
-    "märz": 3,
-    "maerz": 3,
-    "april": 4,
-    "mai": 5,
-    "juni": 6,
-    "juli": 7,
-    "august": 8,
-    "september": 9,
-    "oktober": 10,
-    "november": 11,
-    "dezember": 12,
-}
-_ORDINAL_SUFFIX = r"(?:e|en|em|er|es)?"
-_ORDINAL_STEMS = "|".join(
-    re.escape(stem) for stem in sorted(_ORDINALS, key=len, reverse=True)
-)
-_MONTH_NAMES = "|".join(
-    re.escape(name) for name in sorted(_MONTHS, key=len, reverse=True)
-)
-_DAY = rf"(?P<day>{_ORDINAL_STEMS}){_ORDINAL_SUFFIX}"
-_MONTH = rf"(?P<month>{_ORDINAL_STEMS}){_ORDINAL_SUFFIX}"
-_ORDINAL_PAIR = re.compile(rf"\b{_DAY}\s+{_MONTH}\b", re.IGNORECASE)
-_NAMED_PAIR = re.compile(
-    rf"\b{_DAY}\s+(?P<month_name>{_MONTH_NAMES})\b", re.IGNORECASE
-)
-
-
-def _replace_ordinal_pair(match: re.Match) -> str:
-    day = _ORDINALS.get(match.group("day").lower())
-    month = _ORDINALS.get(match.group("month").lower())
-    if day is None or month is None or not 1 <= day <= 31 or not 1 <= month <= 12:
-        return match.group(0)
-    return f"{day}.{month}."
-
-
-def _replace_named_pair(match: re.Match) -> str:
-    day = _ORDINALS.get(match.group("day").lower())
-    month = _MONTHS.get(match.group("month_name").lower())
-    if day is None or month is None:
-        return match.group(0)
-    return f"{day}.{month}."
-
-
-def normalize_transcript(text: str) -> str:
-    clean = text or ""
-    clean = _NAMED_PAIR.sub(_replace_named_pair, clean)
-    return _ORDINAL_PAIR.sub(_replace_ordinal_pair, clean)
 
 
 class SttManager:
@@ -252,7 +161,7 @@ class SttManager:
             self._terminate_locked()
             raise SttError("Der lokale STT-Worker war nicht erreichbar.") from exc
         text = (payload.get("text") or "").strip()
-        return normalize_transcript(text)
+        return text
 
     def transcribe_audio(self, data: bytes, suffix: str = ".ogg") -> str:
         return self.transcribe(self.to_wav(data, suffix))

@@ -125,10 +125,12 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         "TELEGRAM_ALLOWED_USER_IDS",
         required=True,
     )
-    groups = parse_ids(
-        _value(env, "TELEGRAM_ALLOWED_GROUP_IDS", "G4C_ALLOWED_CHAT_IDS"),
-        "TELEGRAM_ALLOWED_GROUP_IDS",
+    group_raw = (
+        env["TELEGRAM_ALLOWED_GROUP_IDS"]
+        if "TELEGRAM_ALLOWED_GROUP_IDS" in env
+        else env.get("G4C_ALLOWED_CHAT_IDS", "")
     )
+    groups = parse_ids(group_raw, "TELEGRAM_ALLOWED_GROUP_IDS")
     labels = parse_labels(
         _value(env, "TELEGRAM_USER_LABELS", "G4C_USER_LABELS"),
         "TELEGRAM_USER_LABELS",

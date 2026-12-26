@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from datetime import date, datetime, time
@@ -13,10 +14,15 @@ from modules.telegram_bot import (
     _command_for_me,
     _is_addressed,
     _is_allowed,
-    _looks_like_question,
     _split_text,
     _strip_mention,
 )
+
+
+def chat_payload(answer="", period=None):
+    return json.dumps(
+        {"antwort": answer, "zeitraum": period or "keine"}
+    )
 
 
 def user(uid=11, is_bot=False, is_anonymous=False):
@@ -113,12 +119,6 @@ class AccessTests(unittest.TestCase):
         self.assertEqual((private.kind, private.scope_id), ("user", 11))
         self.assertEqual((group.kind, group.scope_id), ("group", -1001))
 
-    def test_group_question_detection(self):
-        self.assertTrue(_looks_like_question("Was steht morgen an?"))
-        self.assertTrue(_looks_like_question("Zeig mir den Kalender"))
-        self.assertTrue(_looks_like_question("Termine diese Woche"))
-        self.assertFalse(_looks_like_question("Werkstatt fällt aus."))
-
     def test_plain_telegram_text_removes_markdown_and_refs(self):
         raw = (
             "Hier sind deine Termine:\n\n"
@@ -137,14 +137,6 @@ class AccessTests(unittest.TestCase):
             "• Messe (bis 07.01.2027)"
         )
         self.assertEqual(plain_telegram_text(raw), expected)
-
-    def test_false_storage_claim_is_replaced(self):
-        raw = "Ich habe diese Termine zu Ihrer Liste hinzugefügt."
-        self.assertEqual(
-            plain_telegram_text(raw),
-            "Ich habe es vorgemerkt. Gespeichert wird erst nach der "
-            "Zusammenfassung.",
-        )
 
     def test_commands_for_another_bot_are_ignored(self):
         self.assertEqual(_command_for_me("/status", "helper"), "/status")
@@ -265,7 +257,12 @@ class ContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(tmp)
             store.save("user", 11, state, title="Kalender", when=now)
-            engine = FakeEngine([])
+            engine = FakeEngine(
+                [
+                    chat_payload(period="diese_woche"),
+                    chat_payload(period="letzte_woche"),
+                ]
+            )
             session = ChatSession(
                 engine,
                 self.tz,
@@ -277,7 +274,7 @@ class ContextTests(unittest.TestCase):
             result = session.send(
                 "Zeigst du mir mal die Termine für diese Woche?", now
             )
-            self.assertEqual(engine.calls, [])
+            self.assertEqual(len(engine.calls), 1)
             self.assertIn("Arzt", result.text)
             self.assertIn("Chor", result.text)
             self.assertIn("Feiertag", result.text)
@@ -322,9 +319,23 @@ class ContextTests(unittest.TestCase):
             session.close()
 
 
+    def test_write_request_is_not_swallowed_by_list_logic(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
+        engine = FakeEngine(["Vorgemerkt."])
+        session = ChatSession(engine, self.tz, 4096, 96)
+        result = session.send(
+            "Trag morgen um zehn einen Termin beim Zahnarzt ein.", now
+        )
+        self.assertEqual(result.text, "Vorgemerkt.")
+        self.assertEqual(len(engine.calls), 1)
+        self.assertEqual(session.pending_count, 1)
+        session.close()
+
     def test_period_list_hint_uses_singular_for_one_pending_turn(self):
         now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
-        engine = FakeEngine(["Antwort"])
+        engine = FakeEngine(
+            ["Antwort", chat_payload(period="diese_woche")]
+        )
         session = ChatSession(engine, self.tz, 4096, 96)
         session.send("Werkstatt morgen.", now)
         result = session.send(
@@ -335,6 +346,19 @@ class ContextTests(unittest.TestCase):
         )
         self.assertNotIn("1 neue Beiträge", result.text)
         session.close()
+
+
+    def test_manager_passes_auto_summary_ratio(self):
+        manager = ChatManager(
+            FakeEngine([]),
+            self.tz,
+            4096,
+            96,
+            auto_summary_ratio=0.50,
+        )
+        session = manager.get(SessionKey(1, 11))
+        self.assertEqual(session.auto_summary_tokens, 2048)
+        manager.close()
 
     def test_roles_include_previous_assistant_turn(self):
         engine = FakeEngine(["Erste Antwort", "Zweite Antwort"])

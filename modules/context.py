@@ -1,6 +1,7 @@
 """Per-user/group conversation state, summary workflow and context budget."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -39,6 +40,22 @@ SUMMARY_FAILED_TEXT = (
 SUMMARY_PREVIEW_FAILED_TEXT = (
     "Vorschlag gerade nicht möglich. Der Stand bleibt unverändert."
 )
+
+
+def _chat_payload(raw: str) -> tuple[str, str | None]:
+    try:
+        value = json.loads((raw or "").strip())
+    except (json.JSONDecodeError, TypeError):
+        return (raw or "").strip(), None
+    if not isinstance(value, dict):
+        return (raw or "").strip(), None
+    answer = value.get("antwort")
+    period = value.get("zeitraum")
+    if not isinstance(answer, str):
+        return (raw or "").strip(), None
+    if not isinstance(period, str) or period == "keine":
+        period = None
+    return answer.strip(), period
 
 
 @dataclass(frozen=True)
@@ -103,7 +120,7 @@ class ChatSession:
         self._state = self.store.load(self.key.kind, self.key.scope_id)
         self._preview: SummaryPreview | None = None
         self._lock = threading.RLock()
-        self._conversation = engine.new_conversation()
+        self._conversation = engine.new_conversation(constrained_json=True)
 
     def _chat_message(self, text: str, when: datetime, speaker: str) -> str:
         local_when = when.astimezone(self.timezone)
@@ -127,7 +144,9 @@ class ChatSession:
 
     def _rebuild(self) -> None:
         old = self._conversation
-        self._conversation = self.engine.new_conversation(self._history)
+        self._conversation = self.engine.new_conversation(
+            self._history, constrained_json=True
+        )
         self.engine.close_conversation(old)
 
     def _fit(self, text: str) -> bool:
@@ -166,11 +185,23 @@ class ChatSession:
         local_when = when.astimezone(self.timezone)
         with self._lock:
             self._maybe_auto_summary(local_when)
-            window = dates.detect_window(text, local_when)
-            if window is not None and dates.is_list_query(text):
+            message = self._chat_message(text, local_when, speaker)
+            trimmed = self._fit(message)
+            try:
+                result = self.engine.send(
+                    self._conversation,
+                    message,
+                    response_schema=prompts.CHAT_SCHEMA,
+                )
+            except Exception:
+                self._rebuild()
+                raise
+            answer, period = _chat_payload(result.text)
+            is_list = bool(period and period in dates.PERIODS)
+            if is_list:
                 answer = format_window(
                     self._state,
-                    window,
+                    dates.window_for(period, local_when),
                     include_owner=self.key.kind == "group",
                 )
                 if self._pending:
@@ -185,42 +216,22 @@ class ChatSession:
                             f"\n\nHinweis: {count} neue Beiträge sind noch "
                             "nicht zusammengefasst."
                         )
-                answer = plain_telegram_text(answer)
-                self._history.extend(
-                    [
-                        {"role": "user", "content": text.strip()},
-                        {"role": "assistant", "content": answer},
-                    ]
-                )
-                self._rebuild()
-                return TurnResult(
-                    text=answer,
-                    trimmed=False,
-                    output_tokens=0,
-                    truncated=False,
-                )
-            message = self._chat_message(text, local_when, speaker)
-            trimmed = self._fit(message)
-            try:
-                result = self.engine.send(self._conversation, message)
-            except Exception:
-                self._rebuild()
-                raise
-            output_text = plain_telegram_text(result.text)
+            output_text = plain_telegram_text(answer)
             self._history.extend(
                 [
                     {"role": "user", "content": message},
                     {"role": "assistant", "content": output_text},
                 ]
             )
-            self._pending.append(
-                PendingTurn(
-                    number=len(self._pending) + 1,
-                    when=local_when,
-                    text=text.strip(),
-                    speaker=speaker,
+            if not is_list:
+                self._pending.append(
+                    PendingTurn(
+                        number=len(self._pending) + 1,
+                        when=local_when,
+                        text=text.strip(),
+                        speaker=speaker,
+                    )
                 )
-            )
             self._preview = None
             return TurnResult(
                 text=output_text,
@@ -434,6 +445,7 @@ class ChatManager:
                     self.timezone,
                     self.context_tokens,
                     self.output_tokens,
+                    self.auto_summary_ratio,
                     key=key,
                     store=self.store,
                     title=title,

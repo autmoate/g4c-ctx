@@ -44,9 +44,11 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(changes["maxItems"], 6)
         self.assertEqual(
             list(schema["properties"]),
-            ["aenderungen"],
+            ["keine_aenderung", "aenderungen"],
         )
-        self.assertEqual(schema["required"], ["aenderungen"])
+        self.assertEqual(
+            schema["required"], ["keine_aenderung", "aenderungen"]
+        )
         variants = changes["items"]["oneOf"]
         self.assertEqual(len(variants), 3)
         by_op = {

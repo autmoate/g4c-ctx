@@ -13,75 +13,6 @@ from modules.formatting import plain_telegram_text
 
 log = logging.getLogger("g4c_ctx.summary")
 
-_REQUEST_START = re.compile(
-    r"^\s*(?:kannst|könntest|würdest|bitte|trag|trage|tragt|notier|notiere|"
-    r"eintragen|eintrag|verschieb|verschiebe|absag|absage|"
-    r"erinner|erinnere|speicher|speichere)\b",
-    re.IGNORECASE,
-)
-_ADVICE_START = re.compile(
-    r"^\s*(?:was|wann|wo|wer|wie|welche\w*|warum|wieso|weshalb|"
-    r"hast|habe|hat|hatte|ist|sind|war|waren|gibt|muss|müsste|"
-    r"soll|sollte|darf|dürfte|kann|könnte|würde|bin|bist|wirst)\b",
-    re.IGNORECASE,
-)
-_ACTION_CUE = re.compile(
-    r"(?i)\b(?:bitte|eintrag\w*|notier\w*|speicher\w*|trag\w*|"
-    r"verschieb\w*|absag\w*|stornier\w*)\b"
-)
-_TEMPORAL_CUE = re.compile(
-    r"(?i)(?:"
-    r"\b(?:heute|morgen|übermorgen|gestern|jetzt|gleich|später|früher|"
-    r"montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|sonnabend|"
-    r"wochenende|januar|februar|märz|maerz|april|mai|juni|juli|august|"
-    r"september|oktober|november|dezember)\b"
-    r"|\b(?:nächste|naechste|kommende|diese|dieser|dieses|enden)\w*\s+"
-    r"(?:woche|monat|jahr|tag|nacht|abend|morgen|montag|dienstag|mittwoch|"
-    r"donnerstag|freitag|samstag|sonntag)\b"
-    r"|\bin\s+\d+\s*(?:minute\w*|stunde\w*|tag\w*|woche\w*|monat\w*|jahr\w*)\b"
-    r"|\bam\s+\d{1,2}\.?(?:\s|$)"
-    r"|\bum\s+\d{1,2}(?:[:.]\d{2})?(?:\s*uhr)?\b"
-    r"|\bum\s+(?:halb|viertel|ein(?:s|em|en|er)?|zwei|drei|vier|fünf|sechs|"
-    r"sieben|acht|neun|zehn|elf|zwölf)\b"
-    r"|\b\d{1,2}\s*uhr\b"
-    r"|\b\d{1,2}:\d{2}\b"
-    r"|\b(?:halb|viertel)\s+(?:eins|zwei|drei|vier|fünf|sechs|sieben|acht|"
-    r"neun|zehn|elf|zwölf)\b"
-    r"|\b\d{1,2}\.\d{1,2}\.?(?:\d{2,4})?"
-    r"|\b\d{4}-\d{2}-\d{2}\b"
-    r")"
-)
-_CANCEL_CUE = re.compile(
-    r"(?i)(?:"
-    r"\babsag\w*|\babgesagt\b|\bfällt\s+aus\b|\bfaellt\s+aus\b|"
-    r"\bausfall\w*|\bentfällt\b|\bentfaellt\b|\bgestrichen\b|"
-    r"\bstornier\w*|\bcancel\w*|\bnicht\s+statt\b|"
-    r"\bbrauche\s+ich\s+nicht\b|\bkann\s+weg\b|"
-    r"\bsag\w*(?:\s+\w+){0,4}\s+ab\b"
-    r")"
-)
-_TITLE_CHANGE_CUE = re.compile(
-    r"(?i)\b(?:umbenenn\w*|heißt|heisst|nenne|nennst|genannt|titel)\b"
-)
-_GREETING_ONLY = re.compile(
-    r"(?i)^\s*(?:guten\s+morgen|guten\s+tag|guten\s+abend|hallo|hi|hey|moin)"
-    r"\b[!. ]*$"
-)
-_CLOCK_CUE = re.compile(
-    r"(?i)(?:"
-    r"\b\d{1,2}:\d{2}\b|"
-    r"\b\d{1,2}\s*uhr\b|"
-    r"\bum\s+\d{1,2}(?:[:.]\d{2})?\b|"
-    r"\bum\s+(?:halb|viertel|ein(?:s|em|en|er)?|zwei|drei|vier|fünf|"
-    r"sechs|sieben|acht|neun|zehn|elf|zwölf)\b|"
-    r"\b(?:halb|viertel)\s+(?:eins|zwei|drei|vier|fünf|sechs|sieben|"
-    r"acht|neun|zehn|elf|zwölf)\b|"
-    r"\b(?:zehn|neun|acht|sieben|sechs|fünf|vier|drei|zwei|eins)\b"
-    r")"
-)
-_DATE_TITLE = re.compile(
-    r"^\s*(?:\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|\d{4}-\d{1,2}-\d{1,2})\s*$"
-)
 class SummaryError(RuntimeError):
     pass
 
@@ -264,11 +195,6 @@ def _summary_user_prompt(
     lines = [
         f"Zeitpunkt der Zusammenfassung: {prompts.format_time_anchor(now)}",
     ]
-    hints = prompts.format_day_month_hints(
-        [turn.text for turn in pending], now
-    )
-    if hints:
-        lines.append(hints)
     lines.extend(
         [
             "",
@@ -286,6 +212,9 @@ def _summary_user_prompt(
             f"{prompts.format_time_anchor(turn.when)}"
         )
         lines.append(f"Nutzer: {turn.text}")
+        hint = prompts.format_day_month_hints(turn.text, turn.when)
+        if hint:
+            lines.append(hint)
     if compact:
         lines.append("")
         lines.append(prompts.SUMMARY_COMPACT_NOTE)
@@ -409,34 +338,6 @@ def _clean_text(value, label: str, limit: int) -> str:
     return clean
 
 
-def _source_text(value: str) -> str:
-    return (value or "").strip()
-
-
-def _has_clock(source: str) -> bool:
-    return bool(_CLOCK_CUE.search(_source_text(source)))
-
-
-def _allowed_change(source: str, op: str) -> bool:
-    text = _source_text(source)
-    if not text or _GREETING_ONLY.fullmatch(text):
-        return False
-    if "?" in text:
-        if _ADVICE_START.match(text):
-            return False
-        if not (_REQUEST_START.match(text) or _ACTION_CUE.search(text)):
-            return False
-    if op == "neu":
-        return bool(_TEMPORAL_CUE.search(text))
-    if op == "aendern":
-        return bool(
-            _TEMPORAL_CUE.search(text) or _TITLE_CHANGE_CUE.search(text)
-        )
-    if op == "absage":
-        return bool(_CANCEL_CUE.search(text))
-    return False
-
-
 def _parse_date(
     value, label: str, *, now: datetime | None = None
 ) -> date:
@@ -477,9 +378,17 @@ def parse_and_apply(
     now: datetime | None = None,
 ) -> SummaryState:
     payload = _json_object(raw)
+    no_change = payload.get("keine_aenderung")
+    if not isinstance(no_change, bool):
+        raise SummaryError("keine_aenderung fehlt.")
     changes = payload.get("aenderungen", [])
     if not isinstance(changes, list):
         raise SummaryError("aenderungen ist keine Liste.")
+    if no_change and changes:
+        log.warning("keine_aenderung ignoriert, da Änderungen geliefert wurden.")
+        no_change = False
+    if not no_change and not changes:
+        raise SummaryError("Leere Änderungen ohne keine_aenderung.")
     if len(changes) > 50:
         raise SummaryError("aenderungen enthält zu viele Einträge.")
     source_count = len(pending)
@@ -487,36 +396,19 @@ def parse_and_apply(
     touched: set[str] = set()
     created: set[str] = set()
     next_ref = state.next_ref
-    applied = 0
-    skipped = 0
     for change in changes:
         if not isinstance(change, dict):
             raise SummaryError("Eine Änderung ist kein Objekt.")
         source = _int(change.get("quelle"), "quelle")
         if source < 1 or source > source_count:
             raise SummaryError("quelle verweist auf keinen Nutzerbeitrag.")
-        source_text = pending[source - 1].text
         op = _operation(change.get("vorgang"))
-        if not _allowed_change(source_text, op):
-            skipped += 1
-            log.info(
-                "Zusammenfassungs-Änderung ohne passenden Terminbezug ignoriert."
-            )
-            continue
         if op == "neu":
             title = _clean_text(change.get("titel"), "titel", 200)
             if not title:
                 raise SummaryError("Neue Termine brauchen einen Titel.")
-            if _DATE_TITLE.fullmatch(title):
-                raise SummaryError(
-                    "Ein Termin braucht einen Anlass als Titel, nicht nur ein Datum."
-                )
             day = _parse_date(change.get("datum"), "datum", now=now)
-            clock = (
-                _parse_clock(change.get("uhrzeit"), "uhrzeit")
-                if _has_clock(source_text)
-                else None
-            )
+            clock = _parse_clock(change.get("uhrzeit"), "uhrzeit")
             if any(
                 item.date == day
                 and item.time == clock
@@ -530,7 +422,6 @@ def parse_and_apply(
             owner = pending[source - 1].speaker
             appointments[ref] = Appointment(ref, title, day, clock, source, owner)
             created.add(ref)
-            applied += 1
             continue
         ref = change.get("referenz")
         if not isinstance(ref, str) or not re.fullmatch(r"T[1-9]\d*", ref):
@@ -545,7 +436,6 @@ def parse_and_apply(
         old = appointments[ref]
         if op == "absage":
             del appointments[ref]
-            applied += 1
             continue
         changed = False
         title = old.title
@@ -555,25 +445,16 @@ def parse_and_apply(
             title = _clean_text(change.get("titel"), "titel", 200)
             if not title:
                 raise SummaryError("titel darf nicht leer sein.")
-            if _DATE_TITLE.fullmatch(title):
-                raise SummaryError(
-                    "Ein Termin braucht einen Anlass als Titel, nicht nur ein Datum."
-                )
             changed = True
         if "datum" in change:
             day = _parse_date(change.get("datum"), "datum", now=now)
             changed = True
-        if "uhrzeit" in change and _has_clock(source_text):
+        if "uhrzeit" in change:
             clock = _parse_clock(change.get("uhrzeit"), "uhrzeit")
             changed = True
         if not changed:
             raise SummaryError("Eine Änderung enthält keine Änderung.")
         appointments[ref] = Appointment(ref, title, day, clock, source, old.owner)
-        applied += 1
-    if skipped and not applied:
-        raise SummaryError(
-            "Die Zusammenfassung enthielt keine gültigen Terminänderungen."
-        )
     ordered = tuple(sorted(appointments.values(), key=lambda item: item.sort_key()))
     return SummaryState(
         appointments=ordered,

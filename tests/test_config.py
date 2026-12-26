@@ -74,6 +74,15 @@ class ConfigTests(unittest.TestCase):
         cfg = load_config(env)
         self.assertEqual(cfg.allowed_group_ids, frozenset({-100123, -42}))
 
+
+    def test_explicit_empty_group_list_blocks_legacy_value(self):
+        env = dict(
+            self.base,
+            TELEGRAM_ALLOWED_GROUP_IDS="",
+            G4C_ALLOWED_CHAT_IDS="-1001",
+        )
+        self.assertEqual(load_config(env).allowed_group_ids, frozenset())
+
     def test_legacy_names_are_accepted(self):
         env = {
             "G4C_TELEGRAM_BOT_TOKEN": "123:fake",

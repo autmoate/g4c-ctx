@@ -4,20 +4,8 @@ from __future__ import annotations
 import re
 
 
-_FALSE_STORAGE_CLAIM = re.compile(
-    r"(?im)(^|[.!?]\s*)(?:ich\s+habe|die\s+termine|ihre\s+termine|"
-    r"diese\s+termine)\b[^.!?\n]{0,160}?\b"
-    r"(?:hinzugefügt|eingetragen|gespeichert|bestätigt)\b[^.!?\n]*[.!?]?"
-)
-
-
 def plain_telegram_text(text: str) -> str:
     clean = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    clean = _FALSE_STORAGE_CLAIM.sub(
-        r"\1Ich habe es vorgemerkt. Gespeichert wird erst nach der "
-        "Zusammenfassung.",
-        clean,
-    )
     clean = re.sub(r"^```[^\n]*\n?", "", clean, flags=re.MULTILINE)
     clean = re.sub(
         r"^[ \t]{0,3}#{1,6}[ \t]+", "", clean, flags=re.MULTILINE

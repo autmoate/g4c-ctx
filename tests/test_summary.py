@@ -22,7 +22,11 @@ from tests.test_chat import FakeEngine
 
 
 def payload(**overrides):
-    value = {"aenderungen": []}
+    changes = overrides.get("aenderungen", [])
+    value = {
+        "keine_aenderung": not changes,
+        "aenderungen": [],
+    }
     value.update(overrides)
     return json.dumps(value, ensure_ascii=False)
 
@@ -91,10 +95,6 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertEqual(session.state.appointments[0].ref, "T1")
         self.assertIn("Gespeichert", commit.text)
         self.assertNotIn("T1", commit.text)
-        result = session.send("Was steht heute an?", self.after)
-        self.assertIn("Werkstatt", result.text)
-        self.assertNotIn("T1", result.text)
-        self.assertEqual(len(engine.calls), 2)
         session.close()
 
     def test_two_events_are_sorted_and_correction_keeps_ref(self):
@@ -309,6 +309,21 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertIn("Keine neuen Beiträge", result.text)
         self.assertEqual(len(engine.calls), 0)
         session.close()
+
+
+    def test_day_month_hint_uses_turn_time_before_midnight(self):
+        turn = PendingTurn(
+            1,
+            datetime(2026, 12, 31, 23, 58, tzinfo=self.tz),
+            "31.12. Silvester",
+        )
+        prompt = _summary_user_prompt(
+            SummaryState(),
+            [turn],
+            datetime(2027, 1, 1, 0, 5, tzinfo=self.tz),
+        )
+        self.assertIn("31.12.=2026-12-31", prompt)
+        self.assertNotIn("31.12.=2027-12-31", prompt)
 
     def test_summary_uses_original_message_time(self):
         engine = FakeEngine(
@@ -525,39 +540,6 @@ class SummaryFlowTests(unittest.TestCase):
         self.assertNotIn("Alt", preview_text(state, from_date=self.after.date()))
 
 
-    def test_date_titles_times_and_generic_meta_are_sanitized(self):
-        state = parse_and_apply(
-            payload(
-                aenderungen=[
-                    change_new(1, "Silvester", "2026-12-31", "00:00")
-                ],
-            ),
-            SummaryState(),
-            [
-                PendingTurn(
-                    1, self.after, "Silvester am 31.12.2026", "ok"
-                )
-            ],
-            now=self.after,
-        )
-        self.assertIsNone(state.appointments[0].time)
-        self.assertEqual(state.appointments[0].title, "Silvester")
-        with self.assertRaises(SummaryError):
-            parse_and_apply(
-                payload(
-                    aenderungen=[
-                        change_new(1, "31.12.2026", "2026-12-31")
-                    ]
-                ),
-                SummaryState(),
-                [
-                    PendingTurn(
-                        1, self.after, "Silvester am 31.12.2026", "ok"
-                    )
-                ],
-                now=self.after,
-            )
-
     def test_duplicate_new_appointment_is_ignored(self):
         state = SummaryState(
             appointments=(
@@ -609,68 +591,7 @@ class SummaryFlowTests(unittest.TestCase):
         )
         self.assertTrue(all(item.time is None for item in state.appointments))
 
-    def test_meta_questions_are_ignored_and_retry_commits_clean(self):
-        question = "Kannst du mir über dich und das dahinterliegende KI Modell erzählen?"
-        engine = FakeEngine(
-            [
-                "Gerne.",
-                payload(
-                    aenderungen=[
-                        change_new(1, "Frage über Gemma4", "2026-12-24")
-                    ],
-                ),
-                payload(aenderungen=[]),
-            ]
-        )
-        session = ChatSession(engine, self.tz, 4096, 96)
-        session.send(question, self.before)
-        result = session.summary_commit(self.after)
-        self.assertTrue(result.committed)
-        self.assertEqual(session.state.appointments, ())
-        self.assertEqual(session.pending_count, 0)
-        self.assertIn("extrem kurz", engine.calls[2])
-        session.close()
-
-    def test_question_with_temporal_cue_and_meta_absage_are_rejected(self):
-        question = PendingTurn(1, self.after, "Was steht morgen an?")
-        with self.assertRaises(SummaryError):
-            parse_and_apply(
-                payload(
-                    aenderungen=[
-                        change_new(1, "Was steht morgen an?", "2026-12-21")
-                    ],
-                ),
-                SummaryState(),
-                [question],
-                now=self.after,
-            )
-        existing = SummaryState(
-            appointments=(
-                Appointment(
-                    "T1",
-                    "Werkstatt",
-                    date(2026, 12, 21),
-                    time(10, 0),
-                    1,
-                    "Alice",
-                ),
-            ),
-            next_ref=2,
-            version=1,
-        )
-        with self.assertRaises(SummaryError):
-            parse_and_apply(
-                payload(
-                    aenderungen=[
-                        {"vorgang": "absage", "quelle": 1, "referenz": "T1"}
-                    ]
-                ),
-                existing,
-                [PendingTurn(1, self.after, "Und der bot Token")],
-                now=self.after,
-            )
-
-    def test_absurd_year_and_mixed_meta_batch(self):
+    def test_absurd_year_is_rejected(self):
         with self.assertRaises(SummaryError):
             parse_and_apply(
                 payload(
@@ -682,25 +603,52 @@ class SummaryFlowTests(unittest.TestCase):
                 [PendingTurn(1, self.after, "Werkstatt morgen")],
                 now=self.after,
             )
-        pending = [
-            PendingTurn(1, self.after, "Was steht morgen an?"),
-            PendingTurn(2, self.after, "Werkstatt morgen um zehn"),
-        ]
-        applied = parse_and_apply(
+
+    def test_model_time_is_not_discarded(self):
+        state = parse_and_apply(
             payload(
                 aenderungen=[
-                    change_new(1, "Was steht morgen an?", "2026-12-21"),
-                    change_new(2, "Werkstatt", "2026-12-21", "10:00"),
-                ],
+                    change_new(1, "Zahnarzt", "2026-12-27", "16:00")
+                ]
             ),
             SummaryState(),
-            pending,
+            [
+                PendingTurn(
+                    1, self.after, "Morgen um sechzehn Uhr ist Zahnarzt."
+                )
+            ],
             now=self.after,
         )
-        self.assertEqual(len(applied.appointments), 1)
-        self.assertEqual(applied.appointments[0].title, "Werkstatt")
-        self.assertEqual(applied.appointments[0].ref, "T1")
+        self.assertEqual(state.appointments[0].time.strftime("%H:%M"), "16:00")
 
+    def test_model_date_words_are_not_reparsed(self):
+        state = parse_and_apply(
+            payload(
+                aenderungen=[
+                    change_new(1, "Silvester", "2026-12-31")
+                ]
+            ),
+            SummaryState(),
+            [PendingTurn(1, self.after, "Am einunddreißigsten Zwölften.")],
+            now=self.after,
+        )
+        self.assertEqual(state.appointments[0].date.isoformat(), "2026-12-31")
+
+    def test_no_change_requires_consistent_flag(self):
+        empty = parse_and_apply(
+            payload(keine_aenderung=True, aenderungen=[]),
+            SummaryState(),
+            [PendingTurn(1, self.after, "Wie geht es dir?")],
+            now=self.after,
+        )
+        self.assertEqual(empty.appointments, ())
+        with self.assertRaises(SummaryError):
+            parse_and_apply(
+                payload(keine_aenderung=False, aenderungen=[]),
+                SummaryState(),
+                [PendingTurn(1, self.after, "Wie geht es dir?")],
+                now=self.after,
+            )
     def test_request_question_and_transcript_are_allowed(self):
         request = PendingTurn(
             1,

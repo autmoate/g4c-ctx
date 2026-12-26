@@ -108,6 +108,29 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(StateError):
             self.store.load("user", 321)
 
+
+    def test_corrupt_primary_does_not_overwrite_good_backup(self):
+        self.store.save(
+            "user", 123, self.state, title="Kalender", when=self.when
+        )
+        second = SummaryState(
+            note="Zweiter Stand", appointments=(), next_ref=1, version=3
+        )
+        self.store.save(
+            "user", 123, second, title="Kalender", when=self.when
+        )
+        main = self.root / "summaries" / "summary_user_123.md"
+        backup = main.with_name(main.name + ".bak")
+        main.write_text("kaputt", encoding="utf-8")
+        third = SummaryState(
+            note="Dritter Stand", appointments=(), next_ref=1, version=4
+        )
+        self.store.save(
+            "user", 123, third, title="Kalender", when=self.when
+        )
+        self.assertIn("Werkstatt", backup.read_text(encoding="utf-8"))
+        self.assertIn("Dritter Stand", main.read_text(encoding="utf-8"))
+
     def test_legacy_file_without_state_comments_still_loads(self):
         path = self.root / "summaries" / "summary_user_5.md"
         path.parent.mkdir(parents=True, exist_ok=True)

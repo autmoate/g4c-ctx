@@ -145,20 +145,6 @@ def _status_text(
     return " · ".join(parts)
 
 
-def _looks_like_question(text: str) -> bool:
-    clean = (text or "").strip().lower()
-    if "?" in clean:
-        return True
-    return bool(
-        re.search(
-            r"\b(was|wann|wo|wer|wie|welche|welcher|welches|hast|habe|hat|"
-            r"kannst|kann|könnte|gibt|ist|sind|muss|müssen|soll|sollen|"
-            r"sag|zeig|nenne|liste|termine|kalender|fass|erzähl|erzaehl)\b",
-            clean,
-        )
-    )
-
-
 async def _deliver_result(message, text: str, status=None) -> None:
     chunks = _split_text(plain_telegram_text(text))
     if not chunks:
@@ -522,23 +508,23 @@ async def _on_update(
         return
     if not text:
         return
-    question = _looks_like_question(text)
     result, status = await _handle_text(
         update,
         config,
         manager,
         bot.username or "",
         label,
-        allow_status=chat.type == "private" or question,
+        allow_status=chat.type == "private",
     )
     if result is None:
         return
     if chat.type in ("group", "supergroup"):
-        await _react_ok(message)
-        if question or "?" in result.text:
+        if result.text:
             await _deliver_result(message, result.text, status)
-        elif status is not None:
-            await status.delete()
+        else:
+            await _react_ok(message)
+            if status is not None:
+                await status.delete()
         return
     await _deliver_result(message, result.text, status)
 

@@ -99,9 +99,9 @@ Ganzzahlwert, startet die Anwendung nicht.
 
 In Gruppen ist der Kalender gemeinsam: alle erlaubten Mitglieder lesen und
 ändern denselben Gruppenstand. Jeder Termin trägt den Namen des ursprünglichen
-Absenders. Gruppenantworten sind für alle sichtbar. Normale Aussagen werden nur
-mit einem ✅ quittiert; Fragen und Befehle erhalten Text. Der Bot reagiert wie
-bisher auf Mention, Reply und Befehle.
+Absenders. Gruppenantworten sind für alle sichtbar. Angesprochene Nachrichten
+erhalten die Antwort aus dem Modellergebnis; ein ✅ gibt es nur ohne Text. Der
+Bot reagiert wie bisher auf Mention, Reply und Befehle.
 
 Der konsolidierte Stand enthält kurze Referenzen (`T1`, `T2`, ...). Neue
 Termine, Verschiebungen und Absagen werden gegen Quellbeiträge und Referenzen
@@ -111,7 +111,6 @@ Stand und alle unkonsolidierten Beiträge erhalten.
 Sprachnachrichten werden nach der Freigabe lokal mit FFmpeg nach 16 kHz mono
 konvertiert und über Parakeet transkribiert. Das Transkript wird direkt als
 Textnachricht an Gemma gegeben; es gibt keinen zusätzlichen Wrapper-Prompt.
-Ausgeschriebene Tages-/Monatsordinalien werden vorher zu Ziffern normalisiert.
 Gemma antwortet normal und fragt bei Unklarheiten nach. Dokumente und TTS sind
 noch nicht aktiv.
 

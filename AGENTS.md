@@ -19,6 +19,19 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 - Vor Commit/Push den Datenschutzcheck ausführen:
   `python3 scripts/check_privacy.py --staged` bzw. `--all`.
 
+## Architektur
+- Gemma entscheidet bei Freitext über Absicht, Bezug und Bedeutung. Python
+  validiert IDs, Rechte, Daten, Zeitfenster und führt Aktionen aus.
+- Keine neuen Regexe, Wortlisten, Synonym- oder Zahlworttabellen zur Deutung
+  freier Sprache. Bestehende sprachliche Sonderregeln werden entfernt.
+- Zeitraumlisten: Das Modell liefert einen strukturierten Zeitraum, Python
+  berechnet und formatiert den Zeitraum aus dem gespeicherten Kalender.
+- Ein Modellaufruf pro normalem Dialogschritt. Die Summary bleibt ein separater
+  Konsolidierungsschritt.
+- Transkripte werden unverändert an Gemma gegeben; keine Zahlwort-Normalisierung
+  in Python. Technische Formatprüfungen für IDs, Daten und Persistenz bleiben.
+- Bei unklarer Bedeutung fragt der Bot nach, statt eine Regel zu erfinden.
+
 ## Einstieg
 - Einstieg: `app.py` → `modules/telegram_bot.py` → `modules/context.py` →
   `modules/gemma.py`.
@@ -45,11 +58,11 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
   die finale Antwort ersetzt wird; in Gruppen nur bei Fragen/Befehlen.
 - Privat: ein Kalender pro User. Gruppe: ein gemeinsamer Kalender pro Gruppe;
   alle erlaubten Mitglieder lesen und schreiben, Owner-Label je Termin.
-- Gruppen: Mention, Reply und Befehle bleiben erlaubt. Aussagen werden mit ✅
-  quittiert; Fragen/Befehle erhalten Text. Keine automatischen Gruppenposts.
+- Gruppen: Mention, Reply und Befehle bleiben erlaubt. Angesprochene Nachrichten
+  erhalten die Antwort aus dem Modellergebnis; kein ✅ für verworfene Aufträge.
+  Keine automatischen Gruppenposts.
 - Voice: privat direkt; in Gruppen nur als Reply auf den Bot. Das Transkript wird
-  als normale Textnachricht an Gemma gegeben, ohne Wrapper-Prompt. Ausgeschriebene
-  Tages-/Monatsordinalien werden im STT-Adapter zu Ziffern normalisiert.
+  als normale Textnachricht an Gemma gegeben, ohne Wrapper-Prompt.
 - Parakeet-Worker: `scripts/parakeet_worker.py`; `PARAKEET_PRELOAD=1` lädt ihn
   beim Prozessstart, sonst on-demand.
 - Reine Zeitraumlisten (`heute`, `diese Woche`, `nächsten Monat`, `dieses Jahr`,

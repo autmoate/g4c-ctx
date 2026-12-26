@@ -96,8 +96,13 @@ class StateStore:
                 os.fsync(handle.fileno())
             os.chmod(temp_name, 0o600)
             if main.exists():
-                shutil.copyfile(main, backup)
-                os.chmod(backup, 0o600)
+                try:
+                    _parse(main.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, StateError):
+                    pass
+                else:
+                    shutil.copyfile(main, backup)
+                    os.chmod(backup, 0o600)
             os.replace(temp_name, main)
             _fsync_dir(self.root)
         except BaseException:
