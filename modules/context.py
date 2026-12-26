@@ -42,20 +42,21 @@ SUMMARY_PREVIEW_FAILED_TEXT = (
 )
 
 
-def _chat_payload(raw: str) -> tuple[str, str | None]:
+def _chat_payload(raw: str) -> tuple[str, str | None, bool]:
     try:
         value = json.loads((raw or "").strip())
     except (json.JSONDecodeError, TypeError):
-        return (raw or "").strip(), None
+        return (raw or "").strip(), None, False
     if not isinstance(value, dict):
-        return (raw or "").strip(), None
+        return (raw or "").strip(), None, False
     answer = value.get("antwort")
     period = value.get("zeitraum")
+    write = value.get("schreibwunsch")
     if not isinstance(answer, str):
-        return (raw or "").strip(), None
+        return (raw or "").strip(), None, False
     if not isinstance(period, str) or period == "keine":
         period = None
-    return answer.strip(), period
+    return answer.strip(), period, write is True
 
 
 @dataclass(frozen=True)
@@ -126,8 +127,10 @@ class ChatSession:
         local_when = when.astimezone(self.timezone)
         anchor = prompts.format_user_turn(text, local_when)
         hints = prompts.format_day_month_hints(text, local_when)
+        days = prompts.format_resolved_days(local_when)
         return (
             f"Aktueller Nutzer: {speaker}\n"
+            f"{days}\n"
             "Gespeicherter Stand (Daten):\n"
             + format_state_text(
                 self._state,
@@ -196,8 +199,10 @@ class ChatSession:
             except Exception:
                 self._rebuild()
                 raise
-            answer, period = _chat_payload(result.text)
-            is_list = bool(period and period in dates.PERIODS)
+            answer, period, write = _chat_payload(result.text)
+            is_list = bool(period and period in dates.PERIODS and not write)
+            if write and period is not None:
+                answer = "Vorgemerkt."
             if is_list:
                 answer = format_window(
                     self._state,
@@ -230,6 +235,7 @@ class ChatSession:
                         when=local_when,
                         text=text.strip(),
                         speaker=speaker,
+                        calendar_request=write,
                     )
                 )
             self._preview = None
@@ -321,7 +327,9 @@ class ChatSession:
                     generated = True
             except SummaryError as exc:
                 return self._summary_failure(exc, preview=False)
-            new_conversation = self.engine.new_conversation()
+            new_conversation = self.engine.new_conversation(
+                constrained_json=True
+            )
             try:
                 self.store.save(
                     self.key.kind,
@@ -351,7 +359,9 @@ class ChatSession:
 
     def _replace_conversation(self, state: SummaryState) -> None:
         old_conversation = self._conversation
-        self._conversation = self.engine.new_conversation()
+        self._conversation = self.engine.new_conversation(
+            constrained_json=True
+        )
         self._history.clear()
         self._pending.clear()
         self._preview = None

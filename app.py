@@ -15,8 +15,10 @@ def _configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    for noisy in ("httpx", "httpcore", "telegram", "telegram.ext"):
+    for noisy in ("httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    for noisy in ("telegram", "telegram.ext"):
+        logging.getLogger(noisy).setLevel(logging.CRITICAL)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         run_bot(config, engine)
+    except Exception as exc:
+        logging.getLogger("g4c_ctx").error(
+            "Bot beendet: %s", type(exc).__name__
+        )
+        return 1
     finally:
         engine.close()
     return 0

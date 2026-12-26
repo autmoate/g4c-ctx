@@ -75,6 +75,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.allowed_group_ids, frozenset({-100123, -42}))
 
 
+    def test_explicit_empty_user_list_blocks_legacy_value(self):
+        env = dict(
+            self.base,
+            TELEGRAM_ALLOWED_USER_IDS="",
+            G4C_ALLOWED_USER_IDS="7",
+        )
+        with self.assertRaises(ConfigError):
+            load_config(env)
+
     def test_explicit_empty_group_list_blocks_legacy_value(self):
         env = dict(
             self.base,

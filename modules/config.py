@@ -120,11 +120,12 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
     token = _value(env, "TELEGRAM_BOT_TOKEN", "G4C_TELEGRAM_BOT_TOKEN")
     if not token:
         raise ConfigError("TELEGRAM_BOT_TOKEN fehlt.")
-    users = parse_ids(
-        _value(env, "TELEGRAM_ALLOWED_USER_IDS", "G4C_ALLOWED_USER_IDS"),
-        "TELEGRAM_ALLOWED_USER_IDS",
-        required=True,
+    user_raw = (
+        env["TELEGRAM_ALLOWED_USER_IDS"]
+        if "TELEGRAM_ALLOWED_USER_IDS" in env
+        else env.get("G4C_ALLOWED_USER_IDS", "")
     )
+    users = parse_ids(user_raw, "TELEGRAM_ALLOWED_USER_IDS", required=True)
     group_raw = (
         env["TELEGRAM_ALLOWED_GROUP_IDS"]
         if "TELEGRAM_ALLOWED_GROUP_IDS" in env

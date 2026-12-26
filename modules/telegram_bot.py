@@ -34,6 +34,9 @@ def _is_allowed(update: Update, config: Config) -> bool:
     user = update.effective_user
     if chat is None or user is None or user.is_bot:
         return False
+    message = update.effective_message
+    if message is not None and getattr(message, "sender_chat", None) is not None:
+        return False
     if getattr(user, "is_anonymous", False):
         return False
     if chat.type == "private":
@@ -57,7 +60,7 @@ def _strip_mention(text: str, username: str) -> str:
     if not text or not username:
         return text
     pattern = r"(?<!\w)" + re.escape("@" + username) + r"(?!\w)"
-    return re.sub(pattern, "", text, flags=re.IGNORECASE).strip(" \t\n,.;:!?")
+    return re.sub(pattern, "", text, flags=re.IGNORECASE).strip(" \t\n,;:")
 
 
 def _is_addressed(update: Update, bot_id: int | None, username: str) -> bool:
@@ -193,17 +196,6 @@ def _consume_delete(update: Update, now: float) -> bool:
     key = _delete_key(update)
     expires = _DELETE_REQUESTS.pop(key, None)
     return expires is not None and expires >= now
-
-
-async def _react_ok(message) -> None:
-    try:
-        await message.set_reaction("✅")
-    except Exception as exc:
-        log.error("Reaction fehlgeschlagen: %s", type(exc).__name__)
-        try:
-            await message.reply_text("✅")
-        except Exception:
-            pass
 
 
 async def _handle_command(
@@ -472,8 +464,6 @@ async def _handle_audio(
     )
     if result is None:
         return
-    if chat.type in ("group", "supergroup"):
-        await _react_ok(message)
     await _deliver_result(message, result.text, status)
 
 
@@ -521,10 +511,8 @@ async def _on_update(
     if chat.type in ("group", "supergroup"):
         if result.text:
             await _deliver_result(message, result.text, status)
-        else:
-            await _react_ok(message)
-            if status is not None:
-                await status.delete()
+        elif status is not None:
+            await status.delete()
         return
     await _deliver_result(message, result.text, status)
 

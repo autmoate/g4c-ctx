@@ -22,11 +22,7 @@ from tests.test_chat import FakeEngine
 
 
 def payload(**overrides):
-    changes = overrides.get("aenderungen", [])
-    value = {
-        "keine_aenderung": not changes,
-        "aenderungen": [],
-    }
+    value = {"aenderungen": []}
     value.update(overrides)
     return json.dumps(value, ensure_ascii=False)
 
@@ -591,6 +587,28 @@ class SummaryFlowTests(unittest.TestCase):
         )
         self.assertTrue(all(item.time is None for item in state.appointments))
 
+
+    def test_missing_planned_write_is_rejected(self):
+        pending = [
+            PendingTurn(
+                1, self.after, "Trag Termin A ein.", calendar_request=True
+            ),
+            PendingTurn(
+                2, self.after, "Trag Termin B ein.", calendar_request=True
+            ),
+        ]
+        with self.assertRaises(SummaryError):
+            parse_and_apply(
+                payload(
+                    aenderungen=[
+                        change_new(1, "Termin A", "2026-12-21")
+                    ]
+                ),
+                SummaryState(),
+                pending,
+                now=self.after,
+            )
+
     def test_absurd_year_is_rejected(self):
         with self.assertRaises(SummaryError):
             parse_and_apply(
@@ -634,21 +652,31 @@ class SummaryFlowTests(unittest.TestCase):
         )
         self.assertEqual(state.appointments[0].date.isoformat(), "2026-12-31")
 
-    def test_no_change_requires_consistent_flag(self):
-        empty = parse_and_apply(
-            payload(keine_aenderung=True, aenderungen=[]),
+    def test_empty_summary_without_write_is_allowed(self):
+        state = parse_and_apply(
+            payload(aenderungen=[]),
             SummaryState(),
             [PendingTurn(1, self.after, "Wie geht es dir?")],
             now=self.after,
         )
-        self.assertEqual(empty.appointments, ())
+        self.assertEqual(state.appointments, ())
+
+    def test_empty_summary_with_write_is_rejected(self):
         with self.assertRaises(SummaryError):
             parse_and_apply(
-                payload(keine_aenderung=False, aenderungen=[]),
+                payload(aenderungen=[]),
                 SummaryState(),
-                [PendingTurn(1, self.after, "Wie geht es dir?")],
+                [
+                    PendingTurn(
+                        1,
+                        self.after,
+                        "Trag morgen einen Termin ein.",
+                        calendar_request=True,
+                    )
+                ],
                 now=self.after,
             )
+
     def test_request_question_and_transcript_are_allowed(self):
         request = PendingTurn(
             1,

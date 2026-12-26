@@ -42,13 +42,8 @@ class PromptTests(unittest.TestCase):
         schema = prompts.summary_schema(3, ("T1", "T2"), compact=True)
         changes = schema["properties"]["aenderungen"]
         self.assertEqual(changes["maxItems"], 6)
-        self.assertEqual(
-            list(schema["properties"]),
-            ["keine_aenderung", "aenderungen"],
-        )
-        self.assertEqual(
-            schema["required"], ["keine_aenderung", "aenderungen"]
-        )
+        self.assertEqual(list(schema["properties"]), ["aenderungen"])
+        self.assertEqual(schema["required"], ["aenderungen"])
         variants = changes["items"]["oneOf"]
         self.assertEqual(len(variants), 3)
         by_op = {
@@ -95,6 +90,8 @@ class PromptTests(unittest.TestCase):
         self.assertIn("• ", prompts.CHAT_SYSTEM_PROMPT)
         self.assertIn("keine Erinnerungen", prompts.CHAT_SYSTEM_PROMPT)
         self.assertIn("Ganztägig", prompts.CHAT_SYSTEM_PROMPT)
+        self.assertIn("schreibwunsch", prompts.CHAT_SYSTEM_PROMPT)
+        self.assertIn("schreibwunsch", prompts.CHAT_SCHEMA["required"])
 
 
 if __name__ == "__main__":

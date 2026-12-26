@@ -54,6 +54,7 @@ class PendingTurn:
     when: datetime
     text: str
     speaker: str = "du"
+    calendar_request: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,6 +216,7 @@ def _summary_user_prompt(
         hint = prompts.format_day_month_hints(turn.text, turn.when)
         if hint:
             lines.append(hint)
+        lines.append(prompts.format_resolved_days(turn.when))
     if compact:
         lines.append("")
         lines.append(prompts.SUMMARY_COMPACT_NOTE)
@@ -378,20 +380,17 @@ def parse_and_apply(
     now: datetime | None = None,
 ) -> SummaryState:
     payload = _json_object(raw)
-    no_change = payload.get("keine_aenderung")
-    if not isinstance(no_change, bool):
-        raise SummaryError("keine_aenderung fehlt.")
     changes = payload.get("aenderungen", [])
     if not isinstance(changes, list):
         raise SummaryError("aenderungen ist keine Liste.")
-    if no_change and changes:
-        log.warning("keine_aenderung ignoriert, da Änderungen geliefert wurden.")
-        no_change = False
-    if not no_change and not changes:
-        raise SummaryError("Leere Änderungen ohne keine_aenderung.")
+    if not changes and any(turn.calendar_request for turn in pending):
+        raise SummaryError(
+            "Ein vorgemerkter Schreibwunsch fehlt in der Zusammenfassung."
+        )
     if len(changes) > 50:
         raise SummaryError("aenderungen enthält zu viele Einträge.")
     source_count = len(pending)
+    used_sources: set[int] = set()
     appointments = {item.ref: item for item in state.appointments}
     touched: set[str] = set()
     created: set[str] = set()
@@ -403,6 +402,7 @@ def parse_and_apply(
         if source < 1 or source > source_count:
             raise SummaryError("quelle verweist auf keinen Nutzerbeitrag.")
         op = _operation(change.get("vorgang"))
+        used_sources.add(source)
         if op == "neu":
             title = _clean_text(change.get("titel"), "titel", 200)
             if not title:
@@ -455,6 +455,15 @@ def parse_and_apply(
         if not changed:
             raise SummaryError("Eine Änderung enthält keine Änderung.")
         appointments[ref] = Appointment(ref, title, day, clock, source, old.owner)
+    missing = [
+        turn.number
+        for turn in pending
+        if turn.calendar_request and turn.number not in used_sources
+    ]
+    if missing:
+        raise SummaryError(
+            "Ein vorgemerkter Schreibwunsch fehlt in der Zusammenfassung."
+        )
     ordered = tuple(sorted(appointments.values(), key=lambda item: item.sort_key()))
     return SummaryState(
         appointments=ordered,

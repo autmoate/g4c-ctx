@@ -19,9 +19,13 @@ from modules.telegram_bot import (
 )
 
 
-def chat_payload(answer="", period=None):
+def chat_payload(answer="", period=None, write=False):
     return json.dumps(
-        {"antwort": answer, "zeitraum": period or "keine"}
+        {
+            "antwort": answer,
+            "zeitraum": period or "keine",
+            "schreibwunsch": write,
+        }
     )
 
 
@@ -35,20 +39,24 @@ def chat(cid=11, kind="private"):
     return SimpleNamespace(id=cid, type=kind)
 
 
-def message(text="", reply_to=None, thread_id=None):
+def message(text="", reply_to=None, thread_id=None, sender_chat=None):
     return SimpleNamespace(
         text=text,
         reply_to_message=reply_to,
         message_thread_id=thread_id,
         from_user=None,
+        sender_chat=sender_chat,
     )
 
 
-def update(text="", cid=11, kind="private", uid=11, reply_to=None, is_bot=False):
+def update(
+    text="", cid=11, kind="private", uid=11, reply_to=None, is_bot=False,
+    sender_chat=None,
+):
     return SimpleNamespace(
         effective_chat=chat(cid, kind),
         effective_user=user(uid, is_bot=is_bot),
-        effective_message=message(text, reply_to),
+        effective_message=message(text, reply_to, sender_chat=sender_chat),
     )
 
 
@@ -79,6 +87,11 @@ class AccessTests(unittest.TestCase):
     def test_channel_bot_and_anonymous_are_rejected(self):
         self.assertFalse(_is_allowed(update(kind="channel", cid=-1001), self.cfg))
         self.assertFalse(_is_allowed(update(is_bot=True), self.cfg))
+        self.assertFalse(
+            _is_allowed(
+                update(sender_chat=SimpleNamespace(id=-1001)), self.cfg
+            )
+        )
         anonymous = update()
         anonymous.effective_user.is_anonymous = True
         self.assertFalse(_is_allowed(anonymous, self.cfg))
@@ -109,6 +122,10 @@ class AccessTests(unittest.TestCase):
 
     def test_mention_strip_and_chunking(self):
         self.assertEqual(_strip_mention("@helper Termin", "helper"), "Termin")
+        self.assertEqual(
+            _strip_mention("@helper Fällt der Termin aus?", "helper"),
+            "Fällt der Termin aus?",
+        )
         chunks = _split_text("a" * 50, limit=20)
         self.assertTrue(all(len(chunk) <= 20 for chunk in chunks))
         self.assertEqual("".join(chunks), "a" * 50)
@@ -321,7 +338,7 @@ class ContextTests(unittest.TestCase):
 
     def test_write_request_is_not_swallowed_by_list_logic(self):
         now = datetime(2026, 12, 25, 12, 0, tzinfo=self.tz)
-        engine = FakeEngine(["Vorgemerkt."])
+        engine = FakeEngine([chat_payload("Vorgemerkt.", write=True)])
         session = ChatSession(engine, self.tz, 4096, 96)
         result = session.send(
             "Trag morgen um zehn einen Termin beim Zahnarzt ein.", now
@@ -329,6 +346,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(result.text, "Vorgemerkt.")
         self.assertEqual(len(engine.calls), 1)
         self.assertEqual(session.pending_count, 1)
+        self.assertTrue(session._pending[0].calendar_request)
         session.close()
 
     def test_period_list_hint_uses_singular_for_one_pending_turn(self):
@@ -359,6 +377,33 @@ class ContextTests(unittest.TestCase):
         session = manager.get(SessionKey(1, 11))
         self.assertEqual(session.auto_summary_tokens, 2048)
         manager.close()
+
+
+    def test_conversation_recreated_constrained_after_summary_and_reset(self):
+        engine = FakeEngine(
+            [
+                chat_payload("Antwort", write=True),
+                json.dumps(
+                    {
+                        "aenderungen": [
+                            {
+                                "vorgang": "neu",
+                                "quelle": 1,
+                                "titel": "Werkstatt",
+                                "datum": "2026-12-21",
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+        session = ChatSession(engine, self.tz, 4096, 96)
+        session.send("Werkstatt morgen.", self.when)
+        session.summary_commit(self.when)
+        self.assertTrue(engine.conversations[-1].constrained_json)
+        session.reset()
+        self.assertTrue(engine.conversations[-1].constrained_json)
+        session.close()
 
     def test_roles_include_previous_assistant_turn(self):
         engine = FakeEngine(["Erste Antwort", "Zweite Antwort"])
