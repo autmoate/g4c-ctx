@@ -210,6 +210,49 @@ async def _handle_command(
     command = _command_for_me(text, context.bot.username or "")
     if command not in COMMANDS:
         return
+    if getattr(manager, "experiment", False):
+        key = _key(update)
+        if command in ("/start", "/help"):
+            await message.reply_text(
+                "Natürlicher Gemma-Testchat aktiv. Keine automatische "
+                "Speicherung und keine Summary. Der Kalender ist ein fester "
+                "synthetischer Ausgangsstand.\n"
+                "Befehle: /reset, /status."
+            )
+            return
+        if command == "/reset":
+            manager.reset(key)
+            await message.reply_text(
+                "Verlauf gelöscht. Der synthetische Kalender wurde neu geladen."
+            )
+            return
+        if command == "/status":
+            session = manager.get(key, label)
+            await message.reply_text(
+                "Experiment · "
+                + _status_text(
+                    session.message_count,
+                    session.pending_count,
+                    len(session.state.appointments),
+                    session.token_count,
+                    config.context_tokens,
+                    session.summary_status,
+                )
+            )
+            return
+        if command == "/summary":
+            await message.reply_text(
+                "Im natürlichen Experiment gibt es keine Summary. "
+                "Der Kalender wird nicht automatisch geschrieben."
+            )
+            return
+        if command == "/deleteall":
+            await message.reply_text(
+                "Im Experiment wird nichts dauerhaft gespeichert. "
+                "Nutze /reset für einen neuen Gesprächsverlauf."
+            )
+            return
+        return
     if command in ("/start", "/help"):
         await _deliver_result(
             message,

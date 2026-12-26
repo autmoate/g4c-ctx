@@ -7,6 +7,7 @@ import sys
 
 from modules.config import ConfigError, load_config
 from modules.gemma import GemmaEngine
+from modules.experiment import run_experiment_bot
 from modules.telegram_bot import run_bot
 
 
@@ -24,6 +25,7 @@ def _configure_logging() -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--experiment", action="store_true")
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -41,7 +43,10 @@ def main(argv: list[str] | None = None) -> int:
         output_tokens=config.output_tokens,
     )
     try:
-        run_bot(config, engine)
+        if args.experiment:
+            run_experiment_bot(config, engine)
+        else:
+            run_bot(config, engine)
     except Exception as exc:
         logging.getLogger("g4c_ctx").error(
             "Bot beendet: %s", type(exc).__name__
