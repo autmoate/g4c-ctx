@@ -48,7 +48,8 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 - Gruppen: Mention, Reply und Befehle bleiben erlaubt. Aussagen werden mit ✅
   quittiert; Fragen/Befehle erhalten Text. Keine automatischen Gruppenposts.
 - Voice: privat direkt; in Gruppen nur als Reply auf den Bot. Das Transkript wird
-  als normale Textnachricht an Gemma gegeben, ohne Wrapper-Prompt.
+  als normale Textnachricht an Gemma gegeben, ohne Wrapper-Prompt. Ausgeschriebene
+  Tages-/Monatsordinalien werden im STT-Adapter zu Ziffern normalisiert.
 - Parakeet-Worker: `scripts/parakeet_worker.py`; `PARAKEET_PRELOAD=1` lädt ihn
   beim Prozessstart, sonst on-demand.
 - Reine Zeitraumlisten (`heute`, `diese Woche`, `nächsten Monat`, `dieses Jahr`,

@@ -111,6 +111,7 @@ Stand und alle unkonsolidierten Beiträge erhalten.
 Sprachnachrichten werden nach der Freigabe lokal mit FFmpeg nach 16 kHz mono
 konvertiert und über Parakeet transkribiert. Das Transkript wird direkt als
 Textnachricht an Gemma gegeben; es gibt keinen zusätzlichen Wrapper-Prompt.
+Ausgeschriebene Tages-/Monatsordinalien werden vorher zu Ziffern normalisiert.
 Gemma antwortet normal und fragt bei Unklarheiten nach. Dokumente und TTS sind
 noch nicht aktiv.
 
