@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from modules.context import SessionKey
+from modules.context import ContextLimitError, SessionKey
 from modules.experiment import (
     ExperimentManager,
     ExperimentSession,
@@ -82,6 +82,28 @@ class ExperimentSessionTests(unittest.TestCase):
         self.assertIn("Dann ist der Aufenthalt", history[3]["content"])
         self.assertEqual(session.message_count, 4)
         self.assertEqual(engine.response_schemas, [None, None])
+        session.close()
+
+    def test_context_budget_includes_used_context(self):
+        engine = FakeEngine(["Erste Antwort.", "Zweite Antwort."])
+        session = ExperimentSession(engine, self.tz, "Europe/Berlin", 4096, 96)
+        session.send("Erste Nachricht.", self.when)
+        engine.conversations[0].token_count_override = 4000
+        result = session.send("Kurze Nachricht.", self.when)
+        self.assertTrue(result.trimmed)
+        self.assertEqual(session.message_count, 2)
+        self.assertIn("Kurze Nachricht.", engine.calls[1])
+        session.close()
+
+    def test_rejected_oversized_message_keeps_history(self):
+        engine = FakeEngine(["Antwort."])
+        session = ExperimentSession(engine, self.tz, "Europe/Berlin", 4096, 96)
+        session.send("Bisherige Nachricht.", self.when)
+        before = list(session._history)
+        with self.assertRaises(ContextLimitError):
+            session.send("wort " * 5000, self.when)
+        self.assertEqual(session._history, before)
+        self.assertEqual(session.message_count, 2)
         session.close()
 
     def test_reset_rebuilds_without_any_persisted_state(self):

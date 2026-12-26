@@ -7,6 +7,7 @@ import sys
 
 from modules.config import ConfigError, load_config
 from modules.gemma import GemmaEngine
+from modules.calendar_intent import run_calendar_intent_bot
 from modules.experiment import run_experiment_bot
 from modules.telegram_bot import run_bot
 
@@ -26,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--experiment", action="store_true")
+    parser.add_argument("--calendar-intent", action="store_true")
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -43,7 +45,9 @@ def main(argv: list[str] | None = None) -> int:
         output_tokens=config.output_tokens,
     )
     try:
-        if args.experiment:
+        if args.calendar_intent:
+            run_calendar_intent_bot(config, engine)
+        elif args.experiment:
             run_experiment_bot(config, engine)
         else:
             run_bot(config, engine)

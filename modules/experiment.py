@@ -141,16 +141,30 @@ class ExperimentSession:
         )
         self.engine.close_conversation(old)
 
+    def _needed_tokens(self, text: str) -> int:
+        return (
+            int(self._conversation.token_count)
+            + self._prompt_tokens(text)
+            + self.output_tokens
+        )
+
     def _fit(self, text: str) -> bool:
+        original = list(self._history)
         trimmed = False
-        while self._prompt_tokens(text) + self.output_tokens > self.context_tokens:
-            if len(self._history) < 2:
-                raise ContextLimitError(
-                    "Die Nachricht passt nicht in den verfügbaren Kontext."
-                )
-            del self._history[:2]
-            self._rebuild()
-            trimmed = True
+        try:
+            while self._needed_tokens(text) > self.context_tokens:
+                if len(self._history) < 2:
+                    raise ContextLimitError(
+                        "Die Nachricht passt nicht in den verfügbaren Kontext."
+                    )
+                del self._history[:2]
+                self._rebuild()
+                trimmed = True
+        except ContextLimitError:
+            if self._history != original:
+                self._history = original
+                self._rebuild()
+            raise
         return trimmed
 
     def send(self, text: str, when: datetime, speaker: str = "du") -> TurnResult:
