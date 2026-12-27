@@ -4,13 +4,20 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
 from telegram import Update
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
+from modules.calendar_store import (
+    CalendarDraft,
+    CalendarEvent,
+    CalendarStore,
+    StoreError,
+    scope_for,
+)
 from modules.config import Config
 from modules.context import ContextLimitError, TurnResult
 from modules.formatting import plain_telegram_text
@@ -121,22 +128,6 @@ class IntentError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
-class CalendarEvent:
-    id: int
-    title: str
-    start: date
-    end: date | None
-    time: time | None
-    owner: str
-
-
-@dataclass
-class CalendarState:
-    events: list[CalendarEvent]
-    next_id: int
-
-
 def _german_date(value: date) -> str:
     return value.strftime("%d.%m.%Y")
 
@@ -158,18 +149,6 @@ def _event_line(event: CalendarEvent) -> str:
 def _display_line(event: CalendarEvent) -> str:
     clock = f"{event.time:%H:%M} Uhr" if event.time else "Ganztägig"
     return f"• {_event_range(event)}, {clock}: {event.title} ({event.owner})"
-
-
-def _seed(today: date) -> CalendarState:
-    return CalendarState(
-        events=[
-            CalendarEvent(1, "Urlaub", today - timedelta(days=3), today + timedelta(days=7), None, "Anna"),
-            CalendarEvent(2, "Besuch", today + timedelta(days=2), None, time(12, 0), "Oli"),
-            CalendarEvent(3, "Beispieltermin", today + timedelta(days=9), None, time(9, 0), "Anna"),
-            CalendarEvent(4, "Onlinebesprechung", today + timedelta(days=10), None, time(12, 0), "Oli"),
-        ],
-        next_id=5,
-    )
 
 
 def _parse_date(value, label: str, today: date) -> date:
@@ -236,24 +215,53 @@ class CalendarSession:
         timezone_name: str,
         context_tokens: int,
         output_tokens: int,
+        store: CalendarStore,
+        key,
     ):
         self.engine = engine
         self.timezone = timezone
         self.timezone_name = timezone_name
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
-        self._state: CalendarState | None = None
+        self.store = store
+        self.scope = scope_for(key)
+        self._events: list[CalendarEvent] | None = None
+        self._recent_ids: list[int] = []
         self._history: list[dict[str, str]] = []
         self._last_needed = 0
         self._lock = threading.RLock()
 
-    def _ensure_state(self, now: datetime) -> None:
-        if self._state is None:
-            self._state = _seed(now.astimezone(self.timezone).date())
+    def _load_events(self) -> list[CalendarEvent]:
+        self._events = self.store.all(self.scope)
+        return self._events
 
-    def _calendar_text(self) -> str:
-        lines = [_event_line(event) for event in self._state.events]
+    def _ensure_state(self, now: datetime) -> None:
+        if self._events is None:
+            self._load_events()
+
+    def _remember(self, ids: list[int]) -> None:
+        for event_id in ids:
+            if event_id in self._recent_ids:
+                self._recent_ids.remove(event_id)
+            self._recent_ids.append(event_id)
+        self._recent_ids = self._recent_ids[-12:]
+
+    def _calendar_text(self, events: list[CalendarEvent]) -> str:
+        lines = [_event_line(event) for event in events]
         return "\n".join(lines) if lines else "- keine"
+
+    def _context_events(self, today: date) -> list[CalendarEvent]:
+        current = self.store.context(self.scope, today)
+        seen = {event.id for event in current}
+        recent = [
+            event
+            for event in (self._events or [])
+            if event.id in self._recent_ids and event.id not in seen
+        ]
+        return sorted(
+            current + recent,
+            key=lambda event: (event.start, event.time or time(0, 0), event.id),
+        )
 
     def _history_text(self, history: list[dict[str, str]]) -> str:
         if not history:
@@ -270,6 +278,7 @@ class CalendarSession:
         speaker: str,
         text: str,
         history: list[dict[str, str]],
+        events: list[CalendarEvent],
     ) -> str:
         return (
             f"Zeitpunkt der Nachricht: {_format_anchor(now)}\n"
@@ -288,7 +297,7 @@ class CalendarSession:
             "- Reine Frage: \"Ist morgen etwas geplant?\" -> anzeigen, niemals eintragen.\n"
             "- Absagen: \"Lösch T3.\" -> {\"aktion\":\"absagen\",\"ids\":[3]}\n\n"
             "Aktueller Kalender:\n"
-            f"{self._calendar_text()}\n\n"
+            f"{self._calendar_text(events)}\n\n"
             "Letzte Nachrichten:\n"
             f"{self._history_text(history)}\n\n"
             f"Neue Nachricht: {(text or '').strip()}\n\n"
@@ -299,9 +308,10 @@ class CalendarSession:
         self, now: datetime, speaker: str, text: str
     ) -> tuple[object, list[dict[str, str]], bool]:
         history = list(self._history)
+        events = self._context_events(now.date())
         trimmed = False
         while True:
-            prompt = self._prompt(now, speaker, text, history)
+            prompt = self._prompt(now, speaker, text, history, events)
             conversation = self.engine.new_conversation(
                 system_prompt=SYSTEM_PROMPT,
                 max_output_tokens=self.output_tokens,
@@ -314,13 +324,16 @@ class CalendarSession:
                     + self.output_tokens
                 )
                 if needed > self.context_tokens:
-                    if not history:
-                        raise ContextLimitError(
-                            "Die Nachricht passt nicht in den verfügbaren Kontext."
-                        )
-                    history.pop(0)
-                    trimmed = True
-                    continue
+                    if history:
+                        history.pop(0)
+                        trimmed = True
+                        continue
+                    if events:
+                        events = events[:-1]
+                        continue
+                    raise ContextLimitError(
+                        "Die Nachricht passt nicht in den verfügbaren Kontext."
+                    )
                 self._last_needed = needed
                 result = self.engine.send(
                     conversation,
@@ -332,13 +345,11 @@ class CalendarSession:
                 self.engine.close_conversation(conversation)
 
     def _display(self, start: date | None = None, end: date | None = None) -> str:
-        events = [
-            event
-            for event in self._state.events
-            if (end is None or event.start <= end)
-            and (start is None or (event.end or event.start) >= start)
-        ]
-        events.sort(key=lambda event: (event.start, event.time or time(0, 0), event.id))
+        events = (
+            self.store.all(self.scope)
+            if start is None or end is None
+            else self.store.between(self.scope, start, end)
+        )
         if start is None or end is None:
             heading = "Alle Termine"
             empty = "Es sind keine Termine eingetragen."
@@ -377,12 +388,13 @@ class CalendarSession:
                 raise IntentError("Der Zeitraum ist ungültig.")
             return self._display(start, end)
 
+        self._load_events()
+
         if action == "eintragen":
             raw = payload.get("termine")
             if not isinstance(raw, list) or not raw:
                 raise IntentError("Es fehlen Termine.")
-            events: list[CalendarEvent] = []
-            next_id = self._state.next_id
+            drafts: list[CalendarDraft] = []
             for item in raw:
                 if not isinstance(item, dict):
                     raise IntentError("Ein Termin ist ungültig.")
@@ -396,21 +408,22 @@ class CalendarSession:
                 if end is not None and end < start:
                     raise IntentError("Das Enddatum liegt vor dem Startdatum.")
                 clock = _parse_time(item.get("uhrzeit"))
-                events.append(
-                    CalendarEvent(next_id, title, start, end, clock, speaker)
-                )
-                next_id += 1
-            self._state.events.extend(events)
-            self._state.next_id = next_id
+                drafts.append(CalendarDraft(title, start, end, clock, speaker))
+            try:
+                saved = self.store.insert_many(self.scope, drafts)
+            except StoreError as exc:
+                raise IntentError("Speichern fehlgeschlagen; keine Änderung.") from exc
+            self._load_events()
+            self._remember([event.id for event in saved])
             return "Eingetragen:\n" + "\n".join(
-                _display_line(event) for event in events
+                _display_line(event) for event in saved
             )
 
         if action == "aendern":
             raw = payload.get("aenderungen")
             if not isinstance(raw, list) or not raw:
                 raise IntentError("Es fehlen Änderungen.")
-            current = {event.id: event for event in self._state.events}
+            current = {event.id: event for event in self._events}
             changed: dict[int, CalendarEvent] = {}
             for item in raw:
                 if not isinstance(item, dict):
@@ -449,18 +462,23 @@ class CalendarSession:
                 if candidate == old:
                     raise IntentError("Die Angaben entsprechen dem bisherigen Stand.")
                 changed[event_id] = candidate
-            self._state.events = [
-                changed.get(event.id, event) for event in self._state.events
-            ]
+            try:
+                saved = self.store.replace_many(
+                    self.scope, list(changed.values())
+                )
+            except StoreError as exc:
+                raise IntentError("Speichern fehlgeschlagen; keine Änderung.") from exc
+            self._load_events()
+            self._remember([event.id for event in saved])
             return "Geändert:\n" + "\n".join(
-                _display_line(changed[key]) for key in sorted(changed)
+                _display_line(event) for event in saved
             )
 
         if action == "absagen":
             ids = payload.get("ids")
             if not isinstance(ids, list) or not ids:
                 raise IntentError("Es fehlen Termine.")
-            current = {event.id: event for event in self._state.events}
+            current = {event.id: event for event in self._events}
             selected: list[CalendarEvent] = []
             seen: set[int] = set()
             for event_id in ids:
@@ -471,11 +489,14 @@ class CalendarSession:
                 if event is None:
                     raise IntentError("Der Termin wurde nicht gefunden.")
                 selected.append(event)
-            self._state.events = [
-                event for event in self._state.events if event.id not in seen
-            ]
+            try:
+                removed = self.store.delete_many(self.scope, list(seen))
+            except StoreError as exc:
+                raise IntentError("Speichern fehlgeschlagen; keine Änderung.") from exc
+            self._load_events()
+            self._remember(list(seen))
             return "Abgesagt:\n" + "\n".join(
-                _display_line(event) for event in selected
+                _display_line(event) for event in removed
             )
 
         raise IntentError("Die Aktion ist ungültig.")
@@ -515,7 +536,8 @@ class CalendarSession:
 
     def reset(self) -> None:
         with self._lock:
-            self._state = None
+            self._load_events()
+            self._recent_ids.clear()
             self._history.clear()
             self._last_needed = 0
 
@@ -535,20 +557,20 @@ class CalendarSession:
     @property
     def state(self) -> SimpleNamespace:
         with self._lock:
-            events = tuple(self._state.events) if self._state is not None else ()
-            return SimpleNamespace(appointments=events)
+            if self._events is None:
+                self._load_events()
+            return SimpleNamespace(appointments=tuple(self._events))
 
 
 class CalendarIntentManager:
     help_text = (
-        "Kalender-Intent-Experiment aktiv. Der Testkalender startet mit vier "
-        "Beispielen. Alle Änderungen liegen nur im RAM. /reset leert den "
-        "Verlauf und setzt den jeweiligen Testkalender zurück, in Gruppen "
-        "für alle. Ein Neustart setzt alle Kalender zurück.\n"
+        "Kalender-Intent aktiv. Termine werden dauerhaft in SQLite gespeichert. "
+        "/reset löscht nur den Gesprächsverlauf; die Termine bleiben erhalten. "
+        "In Gruppen gilt der gemeinsame Gruppenkalender.\n"
         "Befehle: /reset, /status."
     )
-    reset_text = "Verlauf und Testkalender wurden zurückgesetzt."
-    status_prefix = "Intent-Experiment · "
+    reset_text = "Gesprächsverlauf gelöscht. Die Termine bleiben erhalten."
+    status_prefix = "Kalender · "
 
     def __init__(
         self,
@@ -557,12 +579,14 @@ class CalendarIntentManager:
         timezone_name: str,
         context_tokens: int,
         output_tokens: int,
+        store: CalendarStore,
     ):
         self.engine = engine
         self.timezone = timezone
         self.timezone_name = timezone_name
         self.context_tokens = context_tokens
         self.output_tokens = output_tokens
+        self.store = store
         self._sessions: dict = {}
         self._lock = threading.Lock()
 
@@ -576,6 +600,8 @@ class CalendarIntentManager:
                     self.timezone_name,
                     self.context_tokens,
                     self.output_tokens,
+                    self.store,
+                    key,
                 )
                 self._sessions[key] = session
             return session
@@ -611,12 +637,14 @@ def _make_stt(config: Config) -> SttManager | None:
 
 
 def run_calendar_intent_bot(config: Config, engine: GemmaEngine) -> None:
+    store = CalendarStore(config.state_dir / "calendar.sqlite3")
     manager = CalendarIntentManager(
         engine,
         config.timezone,
         config.timezone_name,
         config.context_tokens,
         config.output_tokens,
+        store,
     )
     directory = UserDirectory(config.user_labels)
     stt = _make_stt(config)

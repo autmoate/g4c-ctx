@@ -1,6 +1,6 @@
 # AGENTS.md — g4c-ctx
 
-Telegram-Testkalender im RAM mit optionaler lokaler
+Telegram-Kalender mit lokaler SQLite-Persistenz und optionaler lokaler
 Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Harte Regeln
@@ -22,15 +22,20 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Architektur
 
-- Einzige Betriebsart ist der Kalender im RAM. Der frühere Dienstschalter
-  `--calendar-intent` bleibt kompatibel. Keine automatische Speicherung.
+- Einzige Betriebsart ist der Kalender mit SQLite-Persistenz. Der frühere
+  Dienstschalter `--calendar-intent` bleibt kompatibel. Keine Summary.
 - `app.py` lädt die Konfiguration aus Prozessvariablen und startet
   `modules/calendar_intent.py`. Alle Updates durchlaufen `modules/telegram_bot.py`.
+- Persistenz: `modules/calendar_store.py`, SQLite unter `STATE_DIR/calendar.sqlite3`.
+  Schreibaktionen werden vor der Bestätigung atomar gespeichert.
+- `/reset` löscht nur den Gesprächsverlauf; Termine bleiben erhalten.
 - Gemma interpretiert Sprache, Bezug und Absicht in genau einem Aufruf.
   Keine Freitext-Regexe, Wortlisten, Synonyme oder Zahlworttabellen.
   Parakeet liefert unveränderte Transkripte. Bei Unklarheit kurz nachfragen.
 - Python prüft strukturierte Daten, führt Aktionen atomar aus und zeigt
   den echten Kalenderstand einschließlich überlappender Termine an.
+  Vergangene abgeschlossene Termine bleiben gespeichert, sind aber nicht
+  standardmäßig im Modellkontext.
 - Pro Nutzer ein privater Kalender, pro Gruppe ein gemeinsamer Kalender.
   Erlaubte Mitglieder lesen und bearbeiten gemeinsam. Absender getrennt halten.
 - Gruppen nur per Mention, Reply oder Befehl. Voice dort nur per Reply auf den Bot.

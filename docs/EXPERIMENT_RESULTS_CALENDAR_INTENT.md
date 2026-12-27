@@ -3,6 +3,9 @@
 Historischer Lauf vor der Bereinigung, 26.12.2026 · synthetische Daten · lokales Gemma 4 E2B IT ·
 Kontext 4096, Ausgabe 320 · Europe/Berlin.
 
+Dieser Bericht beschreibt den RAM-Vergleich. Der bereinigte Hauptstand
+verwendet SQLite-Persistenz unter `STATE_DIR/calendar.sqlite3`.
+
 ## Aufbau
 
 Ein Modellaufruf pro Nachricht. Das Modell erhält:

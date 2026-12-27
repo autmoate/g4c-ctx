@@ -1,19 +1,22 @@
 # g4c-ctx
 
-Lokaler Telegram-Testkalender mit Gemma 4 E2B IT und optionaler
-Spracherkennung über Parakeet. Der Kalender läuft ausschließlich im RAM.
-Er ist für Tests mit Beispieldaten gedacht.
+Lokaler Telegram-Kalender mit Gemma 4 E2B IT und optionaler
+Spracherkennung über Parakeet. Termine werden dauerhaft in einer lokalen
+SQLite-Datei gespeichert.
 
 ## Was gespeichert wird
 
-Die erste Text- oder Sprachnachricht startet je Privatnutzer oder Gruppe einen
-Kalender mit vier synthetischen Terminen relativ zum Nachrichtendatum. Vorher
-kann `/status` null Termine melden. Eine Anfrage bekommt den Kalenderstand und
-bis zu sechs Gesprächsrunden. Die Kontextanzeige enthält die Antwortreserve.
-`/reset` setzt diesen Kalender samt Verlauf zurück, in Gruppen für alle Mitglieder.
-Ein Prozessneustart verwirft alle Änderungen. Frühere Kalenderdateien werden
-weder geladen noch gelöscht. Der Bot verwaltet keine Telegram-Chatverläufe auf
-den Telegram-Servern.
+Je Privatnutzer und je Gruppe gibt es einen eigenen Kalender in SQLite. Beim
+ersten Zugriff ist er leer. Eine Anfrage bekommt aktuelle und zukünftige
+Termine sowie bis zu sechs Gesprächsrunden. Vergangene, abgeschlossene Termine
+bleiben gespeichert, werden aber nicht mehr in den Modellkontext gegeben.
+Zeitraumabfragen und vollständige Listen liest Python aus dem gesamten
+Datenbestand.
+
+`/reset` löscht ausschließlich den Gesprächsverlauf; die Termine bleiben
+erhalten. Ein Prozessneustart verliert keine Termine. Frühere Kalenderdateien
+und Backups werden weder geladen noch gelöscht. Der Bot verwaltet keine
+Telegram-Chatverläufe auf den Telegram-Servern.
 
 ## Start
 
@@ -46,7 +49,7 @@ Erwähnung oder Antwort, Sprachnachrichten als Antwort auf den Bot.
 | `TELEGRAM_ALLOWED_GROUP_IDS` | erlaubte negative Gruppen-IDs, leer = alle Gruppen gesperrt |
 | `TELEGRAM_USER_LABELS` | optionale feste Labels: `<id>:Name,<id>:Name` |
 | `GEMMA_MODEL_PATH` | Pfad zum lokalen Modell |
-| `STATE_DIR` | Basisverzeichnis für den Parakeet-Cache |
+| `STATE_DIR` | Basisverzeichnis für SQLite und Parakeet-Cache; Datenbank: `calendar.sqlite3` |
 | `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Antwortlimit, Standard `320` |
