@@ -36,6 +36,10 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
   den echten Kalenderstand einschließlich überlappender Termine an.
   Vergangene abgeschlossene Termine bleiben gespeichert, sind aber nicht
   standardmäßig im Modellkontext.
+- Änderungen und Absagen sind nur für IDs erlaubt, die im tatsächlich
+  übergebenen Kalenderauszug standen. Sonst wird die gesamte Auswahl verworfen.
+- Die Aktion `antworten` darf niemals eine ausgeführte oder gespeicherte
+  Kalenderänderung behaupten; Bestätigungen kommen nur aus Python.
 - Pro Nutzer ein privater Kalender, pro Gruppe ein gemeinsamer Kalender.
   Erlaubte Mitglieder lesen und bearbeiten gemeinsam. Absender getrennt halten.
 - Gruppen nur per Mention, Reply oder Befehl. Voice dort nur per Reply auf den Bot.
