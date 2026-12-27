@@ -1,5 +1,5 @@
 [Unit]
-Description=g4c-ctx Telegram text chat
+Description=g4c-ctx Telegram calendar with SQLite
 After=network-online.target
 Wants=network-online.target
 
@@ -13,7 +13,6 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=HOME=/var/lib/g4c-ctx
 Environment=STATE_DIR=/var/lib/g4c-ctx
-Environment=AUTO_SUMMARY_RATIO=0.70
 Environment=PARAKEET_ENABLED=1
 Environment=PARAKEET_PRELOAD=1
 Environment=PARAKEET_VENV_PYTHON=/path/to/.venv-parakeet/bin/python

@@ -1,7 +1,7 @@
 [project]
 name = "g4c-ctx"
 version = "0.2.0"
-description = "Minimal local Telegram text chat with Gemma 4 E2B IT"
+description = "Local Telegram calendar experiment with Gemma 4 E2B IT"
 requires-python = ">=3.11"
 dependencies = [
   "python-telegram-bot==22.8",

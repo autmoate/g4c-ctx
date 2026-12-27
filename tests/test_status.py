@@ -24,19 +24,11 @@ class FakeStatus:
 
 
 class StatusTests(unittest.IsolatedAsyncioTestCase):
-    def test_compact_status_uses_real_token_count(self):
+    def test_compact_status_with_reservation(self):
         self.assertEqual(
-            _status_text(4, 2, 5, 1250, 4096, "ausstehend"),
-            "Kontext: 1.250/4.096 Token (31 %) · "
-            "Verlauf: 4 Nachrichten, 2 offen · Kalender: 5 Termine · "
-            "Auto-Summary: ausstehend",
-        )
-
-    def test_status_omits_summary_without_pending(self):
-        self.assertEqual(
-            _status_text(4, 0, 5, 1250, 4096),
-            "Kontext: 1.250/4.096 Token (31 %) · "
-            "Verlauf: 4 Nachrichten, 0 offen · Kalender: 5 Termine",
+            _status_text(4, 5, 1250, 4096),
+            "Kontextbudget inkl. Antwort: 1.250/4.096 Token (31 %) · "
+            "Verlauf: 4 Nachrichten · Kalender: 5 Termine",
         )
 
     async def test_status_is_replaced_by_answer(self):
