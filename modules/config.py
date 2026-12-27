@@ -64,18 +64,6 @@ def _bool(raw: str, default: bool = False) -> bool:
     return (raw or ("1" if default else "0")).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _ratio(raw: str, label: str, default: float) -> float:
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ConfigError(f"{label} muss eine Zahl sein.") from exc
-    if not 0.4 <= value <= 0.9:
-        raise ConfigError(f"{label} muss zwischen 0.4 und 0.9 liegen.")
-    return value
-
-
 def _positive_int(raw: str, label: str, default: int, minimum: int = 256) -> int:
     if not raw:
         return default
@@ -99,7 +87,6 @@ class Config:
     timezone: ZoneInfo
     context_tokens: int
     output_tokens: int
-    auto_summary_ratio: float
     state_dir: Path
     parakeet_enabled: bool
     parakeet_preload: bool
@@ -155,9 +142,6 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
     output_tokens = _positive_int(
         _value(env, "OUTPUT_TOKENS"), "OUTPUT_TOKENS", 320
     )
-    auto_summary_ratio = _ratio(
-        _value(env, "AUTO_SUMMARY_RATIO"), "AUTO_SUMMARY_RATIO", 0.70
-    )
     if context_tokens <= output_tokens + 512:
         raise ConfigError("CONTEXT_TOKENS ist für OUTPUT_TOKENS zu klein.")
     state_dir = Path(
@@ -197,7 +181,6 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         timezone=timezone,
         context_tokens=context_tokens,
         output_tokens=output_tokens,
-        auto_summary_ratio=auto_summary_ratio,
         state_dir=state_dir,
         parakeet_enabled=parakeet_enabled,
         parakeet_preload=parakeet_preload,

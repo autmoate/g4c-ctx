@@ -18,7 +18,6 @@ from litert_lm import (
     ThinkingConfig,
 )
 
-from modules import prompts
 
 
 class GemmaError(RuntimeError):
@@ -89,7 +88,7 @@ class GemmaEngine:
         self,
         messages: list[dict[str, str]] | None = None,
         *,
-        system_prompt: str = prompts.CHAT_SYSTEM_PROMPT,
+        system_prompt: str,
         max_output_tokens: int | None = None,
         constrained_json: bool = False,
     ):

@@ -494,20 +494,6 @@ class CalendarSession:
             self._history.clear()
             self._last_needed = 0
 
-    def deleteall(self) -> None:
-        self.reset()
-
-    def summary_preview(self, now: datetime) -> SimpleNamespace:
-        return SimpleNamespace(
-            text=(
-                "Im Kalender-Intent-Experiment gibt es keine Summary. "
-                "Änderungen werden sofort im synthetischen RAM-Kalender ausgeführt."
-            )
-        )
-
-    def summary_commit(self, now: datetime) -> SimpleNamespace:
-        return self.summary_preview(now)
-
     def close(self) -> None:
         return None
 
@@ -522,14 +508,6 @@ class CalendarSession:
             return len(self._history) * 2
 
     @property
-    def pending_count(self) -> int:
-        return 0
-
-    @property
-    def summary_status(self) -> None:
-        return None
-
-    @property
     def state(self) -> SimpleNamespace:
         with self._lock:
             events = tuple(self._state.events) if self._state is not None else ()
@@ -537,22 +515,14 @@ class CalendarSession:
 
 
 class CalendarIntentManager:
-    experiment = True
     help_text = (
-        "Kalender-Intent-Experiment aktiv. Jede Nachricht wird sofort "
-        "strukturiert interpretiert; Änderungen gelten nur im synthetischen "
-        "RAM-Kalender. Keine dauerhafte Speicherung, keine Summary.\n"
+        "Kalender-Intent-Experiment aktiv. Der Testkalender startet mit vier "
+        "Beispielen. Alle Änderungen liegen nur im RAM. /reset leert den "
+        "Verlauf und setzt den jeweiligen Testkalender zurück, in Gruppen "
+        "für alle. Ein Neustart setzt alle Kalender zurück.\n"
         "Befehle: /reset, /status."
     )
-    reset_text = "Verlauf und synthetischer Kalender wurden zurückgesetzt."
-    deleteall_text = (
-        "Im Experiment wird nichts dauerhaft gespeichert. "
-        "Nutze /reset für einen neuen synthetischen Kalender."
-    )
-    summary_text = (
-        "Im Kalender-Intent-Experiment gibt es keine Summary. "
-        "Änderungen werden sofort ausgeführt."
-    )
+    reset_text = "Verlauf und Testkalender wurden zurückgesetzt."
     status_prefix = "Intent-Experiment · "
 
     def __init__(
@@ -571,7 +541,7 @@ class CalendarIntentManager:
         self._sessions: dict = {}
         self._lock = threading.Lock()
 
-    def get(self, key, label: str = "") -> CalendarSession:
+    def get(self, key) -> CalendarSession:
         with self._lock:
             session = self._sessions.get(key)
             if session is None:
@@ -590,12 +560,6 @@ class CalendarIntentManager:
             session = self._sessions.get(key)
         if session is not None:
             session.reset()
-
-    def deleteall(self, key) -> None:
-        with self._lock:
-            session = self._sessions.get(key)
-        if session is not None:
-            session.deleteall()
 
     def close(self) -> None:
         with self._lock:

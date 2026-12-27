@@ -142,6 +142,30 @@ class CalendarIntentFlowTests(unittest.TestCase):
         self.assertIn("23.12.2026–02.01.2027", result.text)
         session.close()
 
+    def test_calendar_scopes_and_group_reset(self):
+        manager = CalendarIntentManager(FakeEngine([]), self.tz, self.tz.key, 4096, 96)
+        group = SessionKey(-1, None)
+        private = SessionKey(1, 1)
+        shared = manager.get(group)
+        self.assertIs(shared, manager.get(group))
+        self.assertIsNot(shared, manager.get(SessionKey(-2, None)))
+        self.assertIsNot(shared, manager.get(private))
+        shared._ensure_state(self.when)
+        manager.get(private)._ensure_state(self.when)
+        manager.reset(group)
+        self.assertEqual(len(shared.state.appointments), 0)
+        self.assertEqual(len(manager.get(private).state.appointments), 4)
+
+    def test_oversize_turn_preserves_calendar_and_history(self):
+        engine = FakeEngine([payload(antwort="Hallo.")])
+        session = CalendarSession(engine, self.tz, self.tz.key, 4096, 320)
+        session.send("Hallo", self.when, "User")
+        before = (session.state.appointments, session.message_count)
+        with self.assertRaises(ContextLimitError):
+            session.send("X " * 5000, self.when, "User")
+        self.assertEqual(before, (session.state.appointments, session.message_count))
+        self.assertEqual(len(engine.calls), 1)
+
     def test_answer_changes_nothing(self):
         engine = FakeEngine([payload(aktion="antworten", antwort="Morgen ist frei.")])
         session = CalendarSession(engine, self.tz, "Europe/Berlin", 4096, 96)
@@ -272,10 +296,10 @@ class CalendarIntentCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         context = SimpleNamespace(bot=SimpleNamespace(username="helper"))
         config = SimpleNamespace(context_tokens=4096)
-        await _handle_command(update, context, config, manager, "Test")
+        await _handle_command(update, context, config, manager)
         self.assertIn("Kalender-Intent-Experiment", message.replies[0])
         message.text = "/status"
-        await _handle_command(update, context, config, manager, "Test")
+        await _handle_command(update, context, config, manager)
         self.assertIn("Intent-Experiment ·", message.replies[-1])
         self.assertIn("Kalender: 0 Termine", message.replies[-1])
         manager.close()

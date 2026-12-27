@@ -1,6 +1,6 @@
 # Experiment: unmittelbare Kalender-Interpretation
 
-Stand: 26.12.2026 · synthetische Daten · lokales Gemma 4 E2B IT ·
+Historischer Lauf vor der Bereinigung, 26.12.2026 · synthetische Daten · lokales Gemma 4 E2B IT ·
 Kontext 4096, Ausgabe 320 · Europe/Berlin.
 
 ## Aufbau
@@ -161,5 +161,5 @@ Lokale TTS-Aufnahmen, danach Parakeet:
 - Gruppenabsender und Besitzer werden korrekt getrennt.
 - Die verbleibende Schwachstelle ist die sprachliche Datumsauflösung des
   E2B, besonders bei ausgeschriebenen oder per Parakeet verkürzten Daten.
-  Die technische Validierung verhindert falsche Übernahmen, ersetzt aber
-  keine semantische Korrektur.
+  Die technische Validierung verwirft ungültige Daten. Ein formal gültiges,
+  aber falsch verstandenes Datum kann übernommen werden.
