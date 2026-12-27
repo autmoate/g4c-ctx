@@ -21,8 +21,14 @@ from modules.users import UserDirectory
 
 log = logging.getLogger("g4c_ctx.calendar_intent")
 
-ACTIONS = ("eintragen", "aendern", "absagen", "anzeigen", "antworten")
-DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+ACTIONS = {
+    "eintragen": {"termine"},
+    "aendern": {"aenderungen"},
+    "absagen": {"ids"},
+    "anzeigen": {"von", "bis", "alle"},
+    "antworten": {"antwort"},
+}
+DATE_PATTERN = r"^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[.][0-9]{1,2}[.][0-9]{4})$"
 TIME_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d$"
 WEEKDAYS = (
     "Montag",
@@ -43,25 +49,23 @@ uhrzeit und bis. Mehrere Termine sind erlaubt. Keine Dauer erfinden.
 aendern: bestehende Termine in "aenderungen" mit id und mindestens einem
 geänderten Feld. ids stehen im aktuellen Kalender als T1, T2, ...
 absagen: bestehende ids in "ids".
-anzeigen: Zeitraum in "von" und "bis" als JJJJ-MM-TT.
+anzeigen: Bei allen Terminen ohne zeitliche Einschränkung setze nur "alle":true.
+Für einen Zeitraum nutze "von" und "bis". Für einen Tag sind beide gleich.
 antworten: normale Antwort oder Rückfrage in "antwort", wenn keine
 Kalenderänderung nötig ist.
 
 Der aktuelle Kalender ist die einzige verbindliche Datenquelle. Nutze nur
 IDs, die dort stehen. Erfinde keine Termine, Zeiten oder Enddaten. Deutsche
 Datumsangaben: Tag vor Monat. Relative Angaben beziehen sich auf den
-Zeitpunkt der Nachricht. Eine Frage ist keine Änderung. Bei Unklarheit
+Zeitpunkt der Nachricht. Eine reine Auskunftsfrage ändert nichts.
+Eine als Frage formulierte eindeutige Bitte darf eine Änderung sein. Bei Unklarheit
 antworte mit einer kurzen Rückfrage. Erwähne keine technischen IDs in
 "antwort".
 
-Datumsformat ist immer JJJJ-MM-TT mit vierstelligem Jahr. Beispiel: Ist der
-Zeitpunkt Samstag, 26.12.2026, dann ist "morgen" der 2026-12-27. Nenne bei
-"eintragen" die Uhrzeit, wenn sie in der Nachricht steht. Bei einem einzelnen
-Tag sind von und bis gleich. Erfinde keine Dauer und kein anderes Jahrhundert. Nutze für relative
-Angaben die im Prompt genannten Tagesdaten. Bei "vom X bis Y" ist das EIN
-Termin mit datum=X und bis=Y, keine Einzeltermine. Bei Löschen oder Absagen
-nutze ids und keine Datumsfelder. Für einen einzelnen Tag sind von und bis
-identisch."""
+Übernimm vollständige numerische Daten im Eingabeformat (T.M.JJJJ oder
+JJJJ-MM-TT). Für relative Tage nutze den Kalenderbezug. Für Termine ohne
+Jahr beachte den Jahreswechsel. Eine Spanne ist EIN Termin mit datum und bis.
+Übernimm eine angegebene Uhrzeit. Gib nur die Felder der gewählten Aktion aus."""
 
 INTENT_SCHEMA = {
     "type": "object",
@@ -105,6 +109,7 @@ INTENT_SCHEMA = {
             "maxItems": 8,
             "items": {"type": "integer", "minimum": 1},
         },
+        "alle": {"type": "boolean"},
         "von": {"type": "string", "pattern": DATE_PATTERN},
         "bis": {"type": "string", "pattern": DATE_PATTERN},
     },
@@ -171,7 +176,11 @@ def _parse_date(value, label: str, today: date) -> date:
     if not isinstance(value, str):
         raise IntentError(f"{label} fehlt.")
     try:
-        parsed = date.fromisoformat(value)
+        # Structured value only. User messages and transcripts are never parsed here.
+        if "." in value:
+            parsed = datetime.strptime(value, "%d.%m.%Y").date()
+        else:
+            parsed = date.fromisoformat(value)
     except ValueError as exc:
         raise IntentError(f"{label} ist ungültig.") from exc
     if not (
@@ -275,6 +284,7 @@ class CalendarSession:
             f"- Anzeigen: \"Was steht morgen an?\" -> "
             f"{{\"aktion\":\"anzeigen\",\"von\":\"{(now.date() + timedelta(days=1)).isoformat()}\","
             f"\"bis\":\"{(now.date() + timedelta(days=1)).isoformat()}\"}}\n"
+            '- Alle Termine: {"aktion":"anzeigen","alle":true}\n'
             "- Reine Frage: \"Ist morgen etwas geplant?\" -> anzeigen, niemals eintragen.\n"
             "- Absagen: \"Lösch T3.\" -> {\"aktion\":\"absagen\",\"ids\":[3]}\n\n"
             "Aktueller Kalender:\n"
@@ -321,28 +331,34 @@ class CalendarSession:
             finally:
                 self.engine.close_conversation(conversation)
 
-    def _display(self, start: date, end: date) -> str:
+    def _display(self, start: date | None = None, end: date | None = None) -> str:
         events = [
             event
             for event in self._state.events
-            if event.start <= end and (event.end or event.start) >= start
+            if (end is None or event.start <= end)
+            and (start is None or (event.end or event.start) >= start)
         ]
         events.sort(key=lambda event: (event.start, event.time or time(0, 0), event.id))
-        label = (
-            _german_date(start)
-            if start == end
-            else f"{_german_date(start)}–{_german_date(end)}"
-        )
+        if start is None or end is None:
+            heading = "Alle Termine"
+            empty = "Es sind keine Termine eingetragen."
+        else:
+            label = _german_date(start)
+            if start != end:
+                label += f"–{_german_date(end)}"
+            heading = f"Termine für {label}"
+            empty = f"Für {label} sind keine Termine eingetragen."
         if not events:
-            return f"Für {label} sind keine Termine eingetragen."
-        return f"Termine für {label}:\n" + "\n".join(
-            _display_line(event) for event in events
-        )
+            return empty
+        return heading + ":\n" + "\n".join(_display_line(event) for event in events)
 
     def _apply(self, payload: dict, speaker: str, today: date) -> str:
         action = payload.get("aktion")
-        if action not in ACTIONS:
+        if not isinstance(action, str) or action not in ACTIONS:
             raise IntentError("Die Aktion ist ungültig.")
+
+        if payload.keys() - {"aktion"} - ACTIONS[action]:
+            raise IntentError("Die Aktion ist nicht eindeutig.")
 
         if action == "antworten":
             answer = payload.get("antwort")
@@ -351,6 +367,10 @@ class CalendarSession:
             return plain_telegram_text(answer.strip())
 
         if action == "anzeigen":
+            if payload.get("alle") is True:
+                if "von" in payload or "bis" in payload:
+                    raise IntentError("Der Zeitraum ist nicht eindeutig.")
+                return self._display()
             start = _parse_date(payload.get("von"), "Das Startdatum", today)
             end = _parse_date(payload.get("bis"), "Das Enddatum", today)
             if end < start:
@@ -396,7 +416,7 @@ class CalendarSession:
                 if not isinstance(item, dict):
                     raise IntentError("Eine Änderung ist ungültig.")
                 event_id = item.get("id")
-                if not isinstance(event_id, int) or event_id not in current:
+                if type(event_id) is not int or event_id not in current:
                     raise IntentError("Der Termin wurde nicht gefunden.")
                 if event_id in changed:
                     raise IntentError("Ein Termin wurde mehrfach geändert.")
@@ -423,11 +443,12 @@ class CalendarSession:
                     if "uhrzeit" in item
                     else old.time
                 )
-                changed[event_id] = replace(
+                candidate = replace(
                     old, title=title, start=start, end=end, time=clock
                 )
-            if not changed:
-                raise IntentError("Es fehlen Änderungen.")
+                if candidate == old:
+                    raise IntentError("Die Angaben entsprechen dem bisherigen Stand.")
+                changed[event_id] = candidate
             self._state.events = [
                 changed.get(event.id, event) for event in self._state.events
             ]
@@ -443,7 +464,7 @@ class CalendarSession:
             selected: list[CalendarEvent] = []
             seen: set[int] = set()
             for event_id in ids:
-                if not isinstance(event_id, int) or event_id in seen:
+                if type(event_id) is not int or event_id in seen:
                     raise IntentError("Die Terminauswahl ist ungültig.")
                 seen.add(event_id)
                 event = current.get(event_id)
@@ -466,6 +487,8 @@ class CalendarSession:
             self._ensure_state(when)
             generation, history, trimmed = self._model_call(when, speaker, text)
             try:
+                if generation.truncated:
+                    raise IntentError("Die Ausgabe war unvollständig.")
                 payload = json.loads(generation.text)
                 if not isinstance(payload, dict):
                     raise IntentError("Die Antwort ist kein JSON-Objekt.")
@@ -474,8 +497,10 @@ class CalendarSession:
                     speaker,
                     when.astimezone(self.timezone).date(),
                 )
-            except (json.JSONDecodeError, IntentError) as exc:
-                answer = f"Das habe ich nicht verstanden. {exc}"
+            except json.JSONDecodeError:
+                answer = "Das habe ich nicht verstanden."
+            except IntentError as exc:
+                answer = f"Keine Änderung. {exc}"
             self._history = history
             self._history.append(
                 {"speaker": speaker, "text": text.strip(), "answer": answer}

@@ -14,7 +14,7 @@ from tests.test_chat import FakeEngine
 
 
 def payload(**overrides):
-    value = {"aktion": "antworten", "antwort": "Ok."}
+    value = {"aktion": "antworten"}
     value.update(overrides)
     return json.dumps(value, ensure_ascii=False)
 
@@ -217,6 +217,57 @@ class CalendarIntentFlowTests(unittest.TestCase):
         owners = [event.owner for event in session.state.appointments if event.id >= 5]
         self.assertEqual(owners, ["Anna", "Oli"])
         session.close()
+
+    def test_list_all_includes_seed_and_distant_events(self):
+        engine = FakeEngine([
+            payload(aktion="eintragen", termine=[new_event("Probe", "1.5.2027")]),
+            payload(aktion="anzeigen", alle=True),
+        ])
+        session = CalendarSession(engine, self.tz, self.tz.key, 4096, 320)
+        session.send("Probe im Mai", self.when)
+        result = session.send("Zeige alle Termine", self.when)
+        self.assertIn("Alle Termine", result.text)
+        self.assertEqual(result.text.count("• "), 5)
+        self.assertIn("01.05.2027", result.text)
+        self.assertIn("Urlaub", result.text)
+        self.assertEqual(len(engine.calls), 2)
+
+    def test_both_date_formats_correct_same_event(self):
+        for day in ("31.12.2026", "2026-12-31"):
+            with self.subTest(day=day):
+                engine = FakeEngine([
+                    payload(aktion="eintragen", termine=[new_event("Probe", "2027-01-01")]),
+                    payload(aktion="aendern", aenderungen=[{"id": 5, "datum": day}]),
+                ])
+                session = CalendarSession(engine, self.tz, self.tz.key, 4096, 320)
+                session.send("Probe", self.when)
+                session.send("Verschieben", self.when)
+                last = session.state.appointments[-1]
+                self.assertEqual((last.id, last.start.isoformat()), (5, "2026-12-31"))
+
+    def test_reject_ambiguous_or_incomplete_writes(self):
+        for data in (
+            payload(aktion="absagen", ids=[1], antwort="Wirklich?"),
+            payload(aktion="absagen", ids=[True]),
+            payload(aktion="aendern", aenderungen=[{"id": 2}]),
+            payload(aktion="aendern", aenderungen=[{"id": 2, "uhrzeit": "12:00"}]),
+            payload(aktion="eintragen", termine=[
+                new_event("Erster", "1.1.2027"), new_event("Zweiter", "31.2.2027")]),
+            payload(aktion="anzeigen", alle=True, von="1.1.2027", bis="2.1.2027"),
+            payload(aktion="anzeigen"),
+        ):
+            with self.subTest(data=data):
+                session = CalendarSession(FakeEngine([data]), self.tz, self.tz.key, 4096, 320)
+                before = tuple(_seed(self.when.date()).events)
+                result = session.send("Test", self.when)
+                self.assertIn("Keine Änderung", result.text)
+                self.assertEqual(session.state.appointments, before)
+
+    def test_truncated_result_never_cancels(self):
+        engine = FakeEngine([payload(aktion="absagen", ids=[2])], truncated=[True])
+        session = CalendarSession(engine, self.tz, self.tz.key, 4096, 320)
+        session.send("Test", self.when)
+        self.assertEqual(len(session.state.appointments), 4)
 
     def test_reset_returns_to_seed(self):
         engine = FakeEngine(
