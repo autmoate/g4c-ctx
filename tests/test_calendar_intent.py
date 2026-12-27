@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from modules.calendar_intent import (
     INTENT_SCHEMA,
+    SYSTEM_PROMPT,
     CalendarIntentManager,
     CalendarSession,
 )
@@ -188,13 +189,17 @@ class CalendarIntentFlowTests(_Base):
         self.assertEqual(len(session.state.appointments), 4)
         session.close()
 
+    def test_prompt_forbids_false_execution_claims(self):
+        self.assertIn("niemals behaupten", SYSTEM_PROMPT)
+        self.assertIn("nach erfolgreicher Aktion", SYSTEM_PROMPT)
+
     def test_invalid_id_is_rejected_without_change(self):
         engine = FakeEngine(
             [payload(aktion="aendern", aenderungen=[{"id": 99, "uhrzeit": "11:00"}])]
         )
         session = self.session(engine)
         result = session.send("Ändere den Termin.", WHEN, "Oli")
-        self.assertIn("nicht gefunden", result.text)
+        self.assertIn("nicht im übergebenen Kalenderauszug", result.text)
         self.assertEqual(len(session.state.appointments), 4)
         session.close()
 
@@ -306,6 +311,88 @@ class CalendarIntentFlowTests(_Base):
         self.assertEqual(len(werkstatt), 1)
         self.assertEqual(werkstatt[0].time, time(10, 0))
         reopened.close()
+
+
+class CalendarIntentIdContextTests(_Base):
+    def test_change_cannot_touch_id_outside_prompt_context(self):
+        self.store.insert_many(
+            scope_for(self.key),
+            [
+                CalendarDraft(
+                    "Vergangen",
+                    WHEN.date() - timedelta(days=10),
+                    None,
+                    None,
+                    "Oli",
+                )
+            ],
+        )
+        engine = FakeEngine(
+            [payload(aktion="aendern", aenderungen=[{"id": 1, "titel": "Neu"}])]
+        )
+        session = self.session(engine)
+        result = session.send("Ändere den alten Termin.", WHEN, "Oli")
+        self.assertIn("nicht im übergebenen Kalenderauszug", result.text)
+        self.assertEqual(
+            [(event.id, event.title) for event in session.state.appointments],
+            [(1, "Vergangen")],
+        )
+        session.close()
+
+    def test_mixed_allowed_and_omitted_ids_are_rejected_atomically(self):
+        self.store.insert_many(
+            scope_for(self.key),
+            [
+                CalendarDraft("Zukunft", date(2027, 1, 1), None, None, "Oli"),
+                CalendarDraft(
+                    "Vergangen",
+                    WHEN.date() - timedelta(days=10),
+                    None,
+                    None,
+                    "Oli",
+                ),
+            ],
+        )
+        engine = FakeEngine(
+            [
+                payload(
+                    aktion="aendern",
+                    aenderungen=[
+                        {"id": 1, "titel": "Zukunft neu"},
+                        {"id": 2, "titel": "Vergangen neu"},
+                    ],
+                )
+            ]
+        )
+        session = self.session(engine)
+        result = session.send("Ändere beide.", WHEN, "Oli")
+        self.assertIn("nicht im übergebenen Kalenderauszug", result.text)
+        self.assertEqual(
+            [(event.id, event.title) for event in session.state.appointments],
+            [(2, "Vergangen"), (1, "Zukunft")],
+        )
+        session.close()
+
+    def test_cancel_with_omitted_id_is_rejected_atomically(self):
+        self.store.insert_many(
+            scope_for(self.key),
+            [
+                CalendarDraft("Zukunft", date(2027, 1, 1), None, None, "Oli"),
+                CalendarDraft(
+                    "Vergangen",
+                    WHEN.date() - timedelta(days=10),
+                    None,
+                    None,
+                    "Oli",
+                ),
+            ],
+        )
+        engine = FakeEngine([payload(aktion="absagen", ids=[1, 2])])
+        session = self.session(engine)
+        result = session.send("Lösche beide.", WHEN, "Oli")
+        self.assertIn("nicht im übergebenen Kalenderauszug", result.text)
+        self.assertEqual(len(session.state.appointments), 2)
+        session.close()
 
 
 class CalendarIntentScopeTests(_Base):

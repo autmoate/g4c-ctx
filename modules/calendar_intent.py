@@ -59,7 +59,9 @@ absagen: bestehende ids in "ids".
 anzeigen: Bei allen Terminen ohne zeitliche Einschränkung setze nur "alle":true.
 Für einen Zeitraum nutze "von" und "bis". Für einen Tag sind beide gleich.
 antworten: normale Antwort oder Rückfrage in "antwort", wenn keine
-Kalenderänderung nötig ist.
+Kalenderänderung nötig ist. Bei "antworten" darfst du niemals behaupten, eine
+Änderung ausgeführt oder gespeichert zu haben. Bestätigungen erfolgen nur
+durch Python nach erfolgreicher Aktion.
 
 Der aktuelle Kalender ist die einzige verbindliche Datenquelle. Nutze nur
 IDs, die dort stehen. Erfinde keine Termine, Zeiten oder Enddaten. Deutsche
@@ -295,7 +297,8 @@ class CalendarSession:
             f"\"bis\":\"{(now.date() + timedelta(days=1)).isoformat()}\"}}\n"
             '- Alle Termine: {"aktion":"anzeigen","alle":true}\n'
             "- Reine Frage: \"Ist morgen etwas geplant?\" -> anzeigen, niemals eintragen.\n"
-            "- Absagen: \"Lösch T3.\" -> {\"aktion\":\"absagen\",\"ids\":[3]}\n\n"
+            f"- Absagen: \"Lösch T{events[0].id if events else 1}.\" -> "
+            f"{{\"aktion\":\"absagen\",\"ids\":[{events[0].id if events else 1}]}}\n\n"
             "Aktueller Kalender:\n"
             f"{self._calendar_text(events)}\n\n"
             "Letzte Nachrichten:\n"
@@ -306,7 +309,7 @@ class CalendarSession:
 
     def _model_call(
         self, now: datetime, speaker: str, text: str
-    ) -> tuple[object, list[dict[str, str]], bool]:
+    ) -> tuple[object, list[dict[str, str]], bool, set[int]]:
         history = list(self._history)
         events = self._context_events(now.date())
         trimmed = False
@@ -340,7 +343,9 @@ class CalendarSession:
                     prompt,
                     response_schema=INTENT_SCHEMA,
                 )
-                return result, history, trimmed
+                return result, history, trimmed, {
+                    event.id for event in events
+                }
             finally:
                 self.engine.close_conversation(conversation)
 
@@ -363,7 +368,13 @@ class CalendarSession:
             return empty
         return heading + ":\n" + "\n".join(_display_line(event) for event in events)
 
-    def _apply(self, payload: dict, speaker: str, today: date) -> str:
+    def _apply(
+        self,
+        payload: dict,
+        speaker: str,
+        today: date,
+        allowed_ids: set[int],
+    ) -> str:
         action = payload.get("aktion")
         if not isinstance(action, str) or action not in ACTIONS:
             raise IntentError("Die Aktion ist ungültig.")
@@ -429,7 +440,11 @@ class CalendarSession:
                 if not isinstance(item, dict):
                     raise IntentError("Eine Änderung ist ungültig.")
                 event_id = item.get("id")
-                if type(event_id) is not int or event_id not in current:
+                if type(event_id) is not int or event_id not in allowed_ids:
+                    raise IntentError(
+                        "Der Termin war nicht im übergebenen Kalenderauszug."
+                    )
+                if event_id not in current:
                     raise IntentError("Der Termin wurde nicht gefunden.")
                 if event_id in changed:
                     raise IntentError("Ein Termin wurde mehrfach geändert.")
@@ -484,6 +499,10 @@ class CalendarSession:
             for event_id in ids:
                 if type(event_id) is not int or event_id in seen:
                     raise IntentError("Die Terminauswahl ist ungültig.")
+                if event_id not in allowed_ids:
+                    raise IntentError(
+                        "Ein Termin war nicht im übergebenen Kalenderauszug."
+                    )
                 seen.add(event_id)
                 event = current.get(event_id)
                 if event is None:
@@ -506,7 +525,9 @@ class CalendarSession:
             raise ValueError("Nachrichtenzeit benötigt eine Zeitzone.")
         with self._lock:
             self._ensure_state(when)
-            generation, history, trimmed = self._model_call(when, speaker, text)
+            generation, history, trimmed, allowed_ids = self._model_call(
+                when, speaker, text
+            )
             try:
                 if generation.truncated:
                     raise IntentError("Die Ausgabe war unvollständig.")
@@ -517,6 +538,7 @@ class CalendarSession:
                     payload,
                     speaker,
                     when.astimezone(self.timezone).date(),
+                    allowed_ids,
                 )
             except json.JSONDecodeError:
                 answer = "Das habe ich nicht verstanden."

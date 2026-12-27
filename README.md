@@ -18,6 +18,10 @@ erhalten. Ein Prozessneustart verliert keine Termine. Frühere Kalenderdateien
 und Backups werden weder geladen noch gelöscht. Der Bot verwaltet keine
 Telegram-Chatverläufe auf den Telegram-Servern.
 
+Änderungen und Absagen sind nur für Termin-IDs erlaubt, die im übergebenen
+Kalenderauszug enthalten waren. Eine ungültige Auswahl wird vollständig und
+atomar abgelehnt. Das Feld `antworten` behauptet nie eine ausgeführte Änderung.
+
 ## Start
 
 Python ab 3.11 mit den Abhängigkeiten aus `pyproject.toml` und ein lokales
