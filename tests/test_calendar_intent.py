@@ -103,6 +103,20 @@ class CalendarIntentPromptTests(_Base):
         self.assertIn("Assistent: Hallo.", engine.calls[1])
         session.close()
 
+    def test_prompt_omits_live_cancellation_example(self):
+        engine = FakeEngine([payload(antwort="Hallo.")])
+        session = self.session(engine)
+        self.store.insert_many(
+            scope_for(self.key),
+            [CalendarDraft("Werkstatt", date(2026, 12, 27), None, time(10, 0), "Oli")],
+        )
+        session.send("Hallo.", WHEN, "Oli")
+        prompt = engine.calls[0]
+        self.assertIn("T1 | 27.12.2026 | 10:00 | Werkstatt | Oli", prompt)
+        self.assertNotIn("- Absagen:", prompt)
+        self.assertNotIn('"aktion":"absagen"', prompt)
+        session.close()
+
 
 class CalendarIntentFlowTests(_Base):
     def setUp(self):

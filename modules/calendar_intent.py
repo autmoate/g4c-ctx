@@ -296,9 +296,7 @@ class CalendarSession:
             f"{{\"aktion\":\"anzeigen\",\"von\":\"{(now.date() + timedelta(days=1)).isoformat()}\","
             f"\"bis\":\"{(now.date() + timedelta(days=1)).isoformat()}\"}}\n"
             '- Alle Termine: {"aktion":"anzeigen","alle":true}\n'
-            "- Reine Frage: \"Ist morgen etwas geplant?\" -> anzeigen, niemals eintragen.\n"
-            f"- Absagen: \"Lösch T{events[0].id if events else 1}.\" -> "
-            f"{{\"aktion\":\"absagen\",\"ids\":[{events[0].id if events else 1}]}}\n\n"
+            "- Reine Frage: \"Ist morgen etwas geplant?\" -> anzeigen, niemals eintragen.\n\n"
             "Aktueller Kalender:\n"
             f"{self._calendar_text(events)}\n\n"
             "Letzte Nachrichten:\n"
