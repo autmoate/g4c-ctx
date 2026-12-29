@@ -1,4 +1,4 @@
-"""Start the local Telegram timer experiment."""
+"""Start the local Gemma and Duckling Telegram experiment."""
 from __future__ import annotations
 
 import argparse
@@ -40,9 +40,9 @@ def main(argv: list[str] | None = None) -> int:
         output_tokens=config.output_tokens,
     )
     try:
-        from modules.timer_bot import run_timer_bot
+        from modules.timer_bot import run_gemma_duckling_bot
 
-        run_timer_bot(config, engine)
+        run_gemma_duckling_bot(config, engine)
     except Exception as exc:
         logging.getLogger("g4c_ctx").error("Bot beendet: %s", type(exc).__name__)
         return 1

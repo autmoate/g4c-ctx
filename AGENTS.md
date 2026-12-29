@@ -1,7 +1,7 @@
-# AGENTS.md — g4c-ctx Timer
+# AGENTS.md — g4c-ctx Gemma Duckling
 
-Telegram-Timer mit lokaler SQLite-Persistenz und optionaler lokaler
-Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
+Telegram-Erinnerungsassistent mit Gemma, Duckling, lokaler SQLite-Persistenz
+und optionaler lokaler Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Harte Regeln
 
@@ -22,24 +22,26 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Architektur
 
-- Einzige Betriebsart ist der Timer mit SQLite-Persistenz.
+- Einzige Betriebsart ist der Gemma-Duckling-Dialog mit SQLite-Persistenz.
 - `app.py` lädt die Konfiguration aus Prozessvariablen und startet
-  `modules/timer_bot.py`.
+  `modules/timer_bot.py`; der Dialog liegt in `modules/dialog.py`.
 - Persistenz: `modules/timers_store.py`, SQLite unter `STATE_DIR/timers.sqlite3`.
-- Jede adressierte Text- oder Sprachnachricht erzeugt einen Entwurf. Der
-  vollständige Nachrichtentext beziehungsweise das Parakeet-Transkript bleibt
-  der Timerinhalt. Gemma liefert höchstens einen optionalen Zeitvorschlag.
-  Keine Freitext-Regexe, Wortlisten, Synonyme oder Zahlworttabellen.
-- Ungültige, fehlende oder abgeschnittene Modellantworten führen zu einer
-  offenen Zeitauswahl. Die manuelle Bedienung funktioniert ohne Modell.
+- Jede adressierte Text- oder Sprachnachricht läuft durch den natürlichen
+  Gemma-Dialog. Nur eine vollständige Steuerzeile `ENTWURF | ZEIT | Inhalt`
+  oder `ENTWURF | AB_JETZT | Inhalt` löst einen Entwurf aus. Keine
+  Freitext-Regexe, Wortlisten, Synonyme oder Zahlworttabellen im Bot.
+- Duckling läuft nur auf Loopback und liefert Zeit/Dauer. Python prüft
+  Kalenderbezug, DST, Vergangenheit und Mehrdeutigkeit. Ungültige, fehlende
+  oder abgeschnittene Modellantworten führen zu einer Rückfrage, nicht zu
+  einem Schreibvorgang.
 - Schreibende Aktionen werden erst nach ausdrücklicher Bestätigung gespeichert.
   Entwürfe sind an Chat, Ersteller und Ablauf gebunden; Ändern und Löschen
   gespeicherter Timer ist nur für den Ersteller möglich.
 - Der Scheduler im Bot-Prozess versendet fällige Timer ohne Modellaufruf.
   Die Zustellung ist at-least-once; gelöschte oder verschobene Timer werden vor
   dem Versand erneut geprüft.
-- Parakeet liefert unveränderte Transkripte. Kein allgemeiner Chat und keine
-  Intent-Klassifikation.
+- Parakeet liefert unveränderte Transkripte. Kein Constrained JSON, kein
+  Tool-Calling und kein zusätzlicher Klassifikator.
 - Tests mit synthetischen Daten über `python -m unittest discover -v`.
 
 ## Sicherheit / Verhalten

@@ -1,4 +1,4 @@
-"""Central timer draft and confirmation logic without transport or writes on suggestion."""
+"""Central timer draft and confirmation logic without transport writes."""
 from __future__ import annotations
 
 import logging
@@ -6,7 +6,7 @@ import secrets
 import threading
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone as dt_timezone
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any
 
 from modules.timer_time import (
     MAX_DAYS,
@@ -18,16 +18,10 @@ from modules.timer_time import (
 )
 from modules.timers_store import Timer, TimerDraft, TimerStore
 
-if TYPE_CHECKING:
-    from modules.timer_intent import TimeSuggestion
-
 log = logging.getLogger("g4c_ctx.timer_core")
 
 DEFAULT_DRAFT_TTL = timedelta(minutes=10)
 DEFAULT_MAX_DRAFTS_PER_CHAT = 10
-SUGGESTION_STATUSES = {"ok", "open", "invalid", "error"}
-
-
 class TimerCoreError(RuntimeError):
     pass
 
@@ -40,11 +34,6 @@ class TimerDraftError(TimerCoreError):
     pass
 
 
-class TimeSuggester(Protocol):
-    def suggest(self, text: str, now: datetime) -> "TimeSuggestion":
-        ...
-
-
 @dataclass(frozen=True)
 class Draft:
     id: str
@@ -55,8 +44,6 @@ class Draft:
     created_at: datetime
     expires_at: datetime
     is_group: bool
-    suggestion_status: str = ""
-    suggestion_detail: str = ""
 
     @property
     def has_time(self) -> bool:
@@ -75,7 +62,6 @@ class TimerCore:
         store: TimerStore,
         timezone,
         *,
-        intent: TimeSuggester | None = None,
         allowed_user_ids=None,
         allowed_group_ids=None,
         draft_ttl: timedelta = DEFAULT_DRAFT_TTL,
@@ -88,7 +74,6 @@ class TimerCore:
             raise ValueError("max_drafts_per_chat muss positiv sein.")
         self.store = store
         self.timezone = timezone
-        self.intent = intent
         self.allowed_user_ids = (
             frozenset(allowed_user_ids) if allowed_user_ids is not None else None
         )
@@ -102,11 +87,10 @@ class TimerCore:
         self._drafts: dict[str, Draft] = {}
 
     @classmethod
-    def from_config(cls, config, store: TimerStore, *, intent=None, **kwargs) -> "TimerCore":
+    def from_config(cls, config, store: TimerStore, **kwargs) -> "TimerCore":
         return cls(
             store,
             config.timezone,
-            intent=intent,
             allowed_user_ids=config.allowed_user_ids,
             allowed_group_ids=config.allowed_group_ids,
             **kwargs,
@@ -125,26 +109,15 @@ class TimerCore:
         self._authorize(chat_id, creator_id, is_group)
         if not isinstance(text, str) or not text.strip():
             raise TimerCoreError("Die Nachricht ist leer.")
-        due_at = None
-        suggestion_status = ""
-        suggestion_detail = ""
-        if self.intent is not None:
-            (
-                due_at,
-                suggestion_status,
-                suggestion_detail,
-            ) = self._evaluate_suggestion(text, moment)
         draft = Draft(
             id=secrets.token_urlsafe(16),
             chat_id=chat_id,
             creator_id=creator_id,
             text=text,
-            due_at=due_at,
+            due_at=None,
             created_at=moment,
             expires_at=moment + self.draft_ttl,
             is_group=is_group,
-            suggestion_status=suggestion_status,
-            suggestion_detail=suggestion_detail,
         )
         with self._lock:
             self._prune_locked(moment)
@@ -290,25 +263,6 @@ class TimerCore:
             for draft_id in ids:
                 del self._drafts[draft_id]
             return len(ids)
-
-    def _evaluate_suggestion(
-        self, text: str, now: datetime
-    ) -> tuple[datetime | None, str, str]:
-        try:
-            suggestion = self.intent.suggest(text, now)
-        except Exception as exc:
-            log.error("Zeitvorschlag fehlgeschlagen: %s", type(exc).__name__)
-            return None, "error", type(exc).__name__
-        raw_status = getattr(suggestion, "status", "")
-        status = raw_status if raw_status in SUGGESTION_STATUSES else "invalid"
-        detail = str(getattr(suggestion, "detail", "") or "")[:200]
-        if status != "ok":
-            return None, status, detail
-        try:
-            due_at = self._coerce_due(getattr(suggestion, "due_at", None), now)
-        except TimerTimeError as exc:
-            return None, "invalid", str(exc)
-        return due_at, status, detail
 
     def _select(
         self,

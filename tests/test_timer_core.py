@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from modules.timer_core import (
@@ -17,22 +16,6 @@ TZ = ZoneInfo("Europe/Berlin")
 NOW = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
 
 
-class FakeIntent:
-    def __init__(self, due=None, status="ok", detail=""):
-        self.due = due
-        self.status = status
-        self.detail = detail
-        self.calls = []
-
-    def suggest(self, text, now):
-        self.calls.append((text, now))
-        return SimpleNamespace(
-            due_at=self.due,
-            status=self.status,
-            detail=self.detail,
-        )
-
-
 class TimerCoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -41,28 +24,31 @@ class TimerCoreTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def core(self, intent=None):
+    def core(self):
         return TimerCore(
             self.store,
             TZ,
-            intent=intent,
             allowed_user_ids={1},
             allowed_group_ids={-1001},
             clock=lambda: NOW,
         )
 
     def test_proposal_does_not_write_and_confirm_persists(self):
-        core = self.core(FakeIntent(NOW + timedelta(minutes=15)))
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Kaffee")
-        self.assertTrue(draft.has_time)
+        self.assertFalse(draft.has_time)
         self.assertEqual(self.store.open_for_chat(1), [])
+        updated = core.select_relative(
+            draft.id, chat_id=1, creator_id=1, minutes=15
+        )
+        self.assertTrue(updated.has_time)
         timer = core.confirm(draft.id, chat_id=1, creator_id=1)
         self.assertEqual(timer.text, "Kaffee")
         self.assertEqual(timer.due_at, NOW + timedelta(minutes=15))
         self.assertEqual(len(self.store.open_for_chat(1)), 1)
 
-    def test_invalid_suggestion_keeps_manual_path_available(self):
-        core = self.core(FakeIntent(None, "invalid", "bad json"))
+    def test_open_draft_requires_manual_time(self):
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Irgendwann")
         self.assertFalse(draft.has_time)
         with self.assertRaises(TimerDraftError):
@@ -75,7 +61,7 @@ class TimerCoreTests(unittest.TestCase):
         self.assertEqual(timer.due_at, NOW + timedelta(minutes=30))
 
     def test_manual_text_and_cancel_are_creator_bound(self):
-        core = self.core(FakeIntent(None, "open"))
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Arzt")
         with self.assertRaises(TimerDraftError):
             core.select_text(
@@ -98,7 +84,7 @@ class TimerCoreTests(unittest.TestCase):
             core.confirm(draft.id, chat_id=1, creator_id=1)
 
     def test_expired_draft_is_rejected(self):
-        core = self.core(FakeIntent(NOW + timedelta(hours=1)))
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Spät")
         with self.assertRaises(TimerDraftError):
             core.confirm(
@@ -109,7 +95,7 @@ class TimerCoreTests(unittest.TestCase):
             )
 
     def test_private_and_group_permissions(self):
-        core = self.core(FakeIntent(None, "open"))
+        core = self.core()
         with self.assertRaises(TimerPermissionError):
             core.propose(chat_id=2, creator_id=2, text="Fremd")
         group = core.propose(
@@ -122,7 +108,7 @@ class TimerCoreTests(unittest.TestCase):
             )
 
     def test_past_and_ambiguous_local_times_are_rejected(self):
-        core = self.core(FakeIntent(None, "open"))
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Zeit")
         with self.assertRaises(TimerTimeError):
             core.select_text(
@@ -142,8 +128,9 @@ class TimerCoreTests(unittest.TestCase):
             )
 
     def test_clear_drafts_keeps_saved_timers(self):
-        core = self.core(FakeIntent(NOW + timedelta(hours=1)))
+        core = self.core()
         draft = core.propose(chat_id=1, creator_id=1, text="Bleibt")
+        core.select_relative(draft.id, chat_id=1, creator_id=1, minutes=30)
         core.confirm(draft.id, chat_id=1, creator_id=1)
         core.propose(chat_id=1, creator_id=1, text="Entwurf")
         self.assertEqual(core.clear_drafts(chat_id=1, creator_id=1), 1)

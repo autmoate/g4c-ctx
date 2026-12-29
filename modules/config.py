@@ -100,6 +100,9 @@ class Config:
     parakeet_timeout: int
     parakeet_max_bytes: int
     parakeet_max_seconds: int
+    duckling_host: str
+    duckling_port: int
+    duckling_timeout: int
 
 
 def load_config(environ: dict[str, str] | None = None) -> Config:
@@ -203,5 +206,20 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         ),
         parakeet_max_seconds=_positive_int(
             _value(env, "PARAKEET_MAX_SECONDS"), "PARAKEET_MAX_SECONDS", 120, 1
+        ),
+        duckling_host=_value(
+            env, "DUCKLING_HOST", "G4C_DUCKLING_HOST", default="127.0.0.1"
+        ),
+        duckling_port=_positive_int(
+            _value(env, "DUCKLING_PORT", "G4C_DUCKLING_PORT"),
+            "DUCKLING_PORT",
+            18739,
+            1,
+        ),
+        duckling_timeout=_positive_int(
+            _value(env, "DUCKLING_TIMEOUT", "G4C_DUCKLING_TIMEOUT"),
+            "DUCKLING_TIMEOUT",
+            3,
+            1,
         ),
     )

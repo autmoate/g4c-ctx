@@ -18,6 +18,8 @@ from telegram.ext import (
 )
 
 from modules.config import Config
+from modules.dialog import DialogManager, DialogReply
+from modules.duckling import DucklingClient
 from modules.gemma import GemmaEngine
 from modules.stt import SttError, SttManager
 from modules.telegram_bot import (
@@ -35,10 +37,9 @@ from modules.timer_core import (
     TimerDraftError,
     TimerPermissionError,
 )
-from modules.timer_intent import TimerIntent
 from modules.timer_time import (
+    WEEKDAYS,
     TimerTimeError,
-    format_label,
     format_stamp,
     local_day_bounds,
     parse_date,
@@ -111,7 +112,11 @@ def _draft_text(draft: Draft, tz) -> str:
         content = content[:MAX_DISPLAY] + "\n…"
     lines = ["⏱ Timer erstellen", content, ""]
     if draft.has_time:
-        lines.append(f"🕐 {format_label(draft.due_at, tz, datetime.now(dt_timezone.utc))}")
+        local = draft.due_at.astimezone(tz)
+        lines.append(
+            f"🕐 {WEEKDAYS[local.weekday()]}, {local:%d.%m.%Y}, "
+            f"{local:%H:%M} Uhr"
+        )
     else:
         lines.append("🕐 Zeit wählen")
     return "\n".join(lines)
@@ -121,11 +126,11 @@ def _draft_keyboard(draft: Draft) -> InlineKeyboardMarkup:
     token = draft.id
     if draft.has_time:
         first = [
-            ("✅ Starten", f"t:s:{token}"),
-            ("🕐 Zeit ändern", f"t:z:{token}"),
+            ("✅ Bestätigen", f"t:s:{token}"),
+            ("✏️ Ändern", f"t:m:{token}"),
         ]
     else:
-        first = [("🕐 Zeit wählen", f"t:m:{token}")]
+        first = [("✏️ Ändern", f"t:m:{token}")]
     return _buttons(
         first,
         [
@@ -138,7 +143,7 @@ def _draft_keyboard(draft: Draft) -> InlineKeyboardMarkup:
             ("2 Std.", f"t:q:{token}:120"),
             ("Andere Zeit", f"t:m:{token}"),
         ],
-        [("Abbrechen", f"t:c:{token}")],
+        [("🗑 Verwerfen", f"t:c:{token}")],
     )
 
 
@@ -287,6 +292,7 @@ class TimerBot:
         directory: UserDirectory,
         stt: SttManager | None,
         dispatcher: "TimerDispatcher | None" = None,
+        dialog: DialogManager | None = None,
     ):
         self.config = config
         self.store = store
@@ -294,6 +300,7 @@ class TimerBot:
         self.directory = directory
         self.stt = stt
         self.dispatcher = dispatcher
+        self.dialog = dialog
         self._manual: dict[tuple[int, int], _Manual] = {}
         self._edits: dict[str, _Edit] = {}
         self._deletes: dict[str, _Delete] = {}
@@ -719,45 +726,129 @@ class TimerBot:
             await message.reply_text(str(exc))
         return True
 
+    def _dialog_response(
+        self,
+        chat_id: int,
+        user_id: int,
+        text: str,
+        when: datetime,
+        is_group: bool,
+    ) -> DialogReply:
+        if self.dialog is None:
+            return DialogReply(text="Der Dialog ist nicht konfiguriert.")
+        return self.dialog.respond(
+            chat_id=chat_id,
+            user_id=user_id,
+            text=text,
+            when=when,
+            is_group=is_group,
+        )
+
+    async def _placeholder(self, message, task):
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        if task in done:
+            return None
+        try:
+            return await message.reply_text("Einen Moment…")
+        except Exception as exc:
+            log.error("Platzhalter fehlgeschlagen: %s", type(exc).__name__)
+            return None
+
+    async def _deliver(
+        self,
+        message,
+        reply: DialogReply,
+        status,
+        chat,
+        user,
+        when: datetime,
+    ) -> None:
+        text = reply.text
+        markup = None
+        if reply.draft is not None:
+            try:
+                self.core.clear_drafts(
+                    chat_id=chat.id, creator_id=user.id, now=when
+                )
+                base = await asyncio.to_thread(
+                    self.core.propose,
+                    chat_id=chat.id,
+                    creator_id=user.id,
+                    text=reply.draft.content,
+                    now=when,
+                    is_group=chat.type in ("group", "supergroup"),
+                )
+                draft = await asyncio.to_thread(
+                    self.core.select_due,
+                    base.id,
+                    chat_id=chat.id,
+                    creator_id=user.id,
+                    due_at=reply.draft.due_at,
+                    now=when,
+                )
+                preview = _draft_text(draft, self.config.timezone)
+                text = f"{text.strip()}\n\n{preview}" if text and text.strip() else preview
+                markup = _draft_keyboard(draft)
+            except TimerPermissionError:
+                return
+            except (TimerCoreError, TimerTimeError) as exc:
+                text = str(exc)
+            except Exception as exc:
+                log.error("Vorschau fehlgeschlagen: %s", type(exc).__name__)
+                text = "Ich konnte keinen Entwurf erstellen. Bitte versuch es erneut."
+        if not text:
+            text = "Wie kann ich dir helfen?"
+        if status is not None:
+            try:
+                await status.edit_text(text, reply_markup=markup)
+                return
+            except Exception as exc:
+                log.error("Platzhalter konnte nicht ersetzt werden: %s", type(exc).__name__)
+        try:
+            await message.reply_text(text, reply_markup=markup)
+        except Exception as exc:
+            log.error("Antwort konnte nicht gesendet werden: %s", type(exc).__name__)
+
     async def _text(self, update: Update, text: str) -> None:
         message = update.effective_message
         chat = update.effective_chat
         user = update.effective_user
         if message is None or chat is None or user is None:
             return
+        when = _message_time(update, self.config)
         await message.chat.send_action("typing")
-        try:
-            draft = await asyncio.to_thread(
-                self.core.propose,
-                chat_id=chat.id,
-                creator_id=user.id,
-                text=text,
-                now=_message_time(update, self.config),
-                is_group=chat.type in ("group", "supergroup"),
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                self._dialog_response,
+                chat.id,
+                user.id,
+                text,
+                when,
+                chat.type in ("group", "supergroup"),
             )
-        except TimerPermissionError:
-            return
-        except TimerCoreError as exc:
-            await message.reply_text(str(exc))
-            return
-        except Exception as exc:
-            log.error("Timerentwurf fehlgeschlagen: %s", type(exc).__name__)
-            await message.reply_text(
-                "Ich konnte gerade keinen Entwurf erstellen. Bitte versuch es erneut."
-            )
-            return
-        await message.reply_text(
-            _draft_text(draft, self.config.timezone),
-            reply_markup=_draft_keyboard(draft),
         )
+        status = await self._placeholder(message, task)
+        try:
+            reply = await asyncio.wait_for(task, timeout=90)
+        except asyncio.TimeoutError:
+            reply = DialogReply(
+                text="Das dauert gerade zu lange. Bitte versuch es noch einmal."
+            )
+        except Exception as exc:
+            log.error("Dialog fehlgeschlagen: %s", type(exc).__name__)
+            reply = DialogReply(
+                text="Ich konnte gerade nicht antworten. Bitte versuch es erneut."
+            )
+        await self._deliver(message, reply, status, chat, user, when)
 
     async def _audio(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
         message = update.effective_message
+        chat = update.effective_chat
         user = update.effective_user
         media = message.voice or message.audio if message is not None else None
-        if message is None or user is None or media is None:
+        if message is None or chat is None or user is None or media is None:
             return
         if self.stt is None:
             await message.reply_text("Sprachnachrichten sind nicht aktiviert.")
@@ -787,25 +878,43 @@ class TimerBot:
         file_path = getattr(telegram_file, "file_path", "") or ""
         if "." in file_path.rsplit("/", 1)[-1]:
             suffix = "." + file_path.rsplit(".", 1)[-1].lower()
+        when = _message_time(update, self.config)
         await message.chat.send_action("typing")
-        try:
+
+        async def work() -> DialogReply:
             transcript = await asyncio.to_thread(
                 self.stt.transcribe_audio, data, suffix
             )
+            if not transcript or not transcript.strip():
+                return DialogReply(
+                    text="Ich habe nichts verstanden. Bitte sprich noch einmal deutlich."
+                )
+            return await asyncio.to_thread(
+                self._dialog_response,
+                chat.id,
+                user.id,
+                transcript,
+                when,
+                chat.type in ("group", "supergroup"),
+            )
+
+        task = asyncio.create_task(work())
+        status = await self._placeholder(message, task)
+        try:
+            reply = await asyncio.wait_for(task, timeout=90)
+        except asyncio.TimeoutError:
+            reply = DialogReply(
+                text="Das dauert gerade zu lange. Bitte versuch es noch einmal."
+            )
         except SttError as exc:
             log.error("STT fehlgeschlagen: %s", type(exc).__name__)
-            await message.reply_text(str(exc))
-            return
+            reply = DialogReply(text=str(exc))
         except Exception as exc:
-            log.error("STT unerwartet fehlgeschlagen: %s", type(exc).__name__)
-            await message.reply_text("Die Sprachnachricht konnte nicht verarbeitet werden.")
-            return
-        if not transcript or not transcript.strip():
-            await message.reply_text(
-                "Ich habe nichts verstanden. Bitte sprich noch einmal deutlich."
+            log.error("Sprachverarbeitung fehlgeschlagen: %s", type(exc).__name__)
+            reply = DialogReply(
+                text="Die Sprachnachricht konnte nicht verarbeitet werden."
             )
-            return
-        await self._text(update, transcript)
+        await self._deliver(message, reply, status, chat, user, when)
 
     async def _command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -820,14 +929,15 @@ class TimerBot:
             return
         if command == "/start":
             await message.reply_text(
-                "Ich erstelle einmalige Timer. Sende einfach eine Nachricht wie "
-                "„Erinnere mich in 15 Minuten an den Kaffee.“ "
-                "Du kannst die Zeit auch über die Buttons wählen."
+                "Hallo! Ich bin dein Erinnerungsassistent. Erzähl mir einfach, "
+                "woran ich dich wann erinnern soll. Du kannst auch erst einmal "
+                "normal mit mir sprechen."
             )
         elif command == "/help":
             await message.reply_text(
-                "Timer: Nachricht senden, Zeit prüfen oder über die Buttons "
-                "wählen und mit „Starten“ bestätigen. "
+                "Sag mir natürlich, woran und wann ich dich erinnern soll. "
+                "Ich zeige dir den Entwurf mit Datum und Uhrzeit; bestätigen, "
+                "ändern oder verwerfen kannst du ihn über die Buttons. "
                 "Befehle: /liste, /status, /reset"
             )
         elif command == "/liste":
@@ -854,6 +964,10 @@ class TimerBot:
                 now=self._now(),
             )
             self._manual.pop((chat.id, user.id), None)
+            if self.dialog is not None:
+                await asyncio.to_thread(
+                    self.dialog.reset, chat.id, user.id, self._now()
+                )
             await message.reply_text(
                 f"{count} offene Entwürfe verworfen. Gespeicherte Timer bleiben erhalten."
             )
@@ -970,15 +1084,21 @@ def _make_stt(config: Config) -> SttManager | None:
     )
 
 
-def run_timer_bot(config: Config, engine: GemmaEngine) -> None:
+def run_gemma_duckling_bot(config: Config, engine: GemmaEngine) -> None:
     store = TimerStore(config.state_dir / "timers.sqlite3")
-    intent = TimerIntent(
+    duckling = DucklingClient(
+        config.duckling_host,
+        config.duckling_port,
+        config.duckling_timeout,
+    )
+    dialog = DialogManager(
         engine,
+        duckling,
         config.timezone,
         config.context_tokens,
         config.output_tokens,
     )
-    core = TimerCore.from_config(config, store, intent=intent)
+    core = TimerCore.from_config(config, store, intent=None)
     dispatcher = TimerDispatcher(store, config)
     directory = UserDirectory(config.user_labels)
     stt = _make_stt(config)
@@ -988,7 +1108,9 @@ def run_timer_bot(config: Config, engine: GemmaEngine) -> None:
             log.info("Parakeet vorgeladen")
         except Exception as exc:
             log.error("Parakeet-Preload fehlgeschlagen: %s", type(exc).__name__)
-    bot = TimerBot(config, store, core, directory, stt, dispatcher)
+    bot = TimerBot(
+        config, store, core, directory, stt, dispatcher, dialog
+    )
 
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await bot.on_update(update, context)
@@ -1011,9 +1133,10 @@ def run_timer_bot(config: Config, engine: GemmaEngine) -> None:
     )
     application.add_handler(MessageHandler(filters.ALL, handler))
     application.add_handler(CallbackQueryHandler(callback))
-    log.info("Timerdienst gestartet")
+    log.info("Gemma-Duckling-Dienst gestartet")
     try:
         application.run_polling(drop_pending_updates=True)
     finally:
+        dialog.close()
         if stt is not None:
             stt.close()

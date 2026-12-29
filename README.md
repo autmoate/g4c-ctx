@@ -1,35 +1,34 @@
-# g4c-ctx Timer
+# g4c-ctx Gemma Duckling
 
-Lokaler Telegram-Timer mit Gemma 4 E2B IT und optionaler lokaler
-Spracherkennung über Parakeet. Gespeichert werden ausschließlich einmalige
-Timer in einer lokalen SQLite-Datei.
+Lokaler Telegram-Erinnerungsassistent mit Gemma 4 E2B IT, Duckling und
+optionaler lokaler Spracherkennung über Parakeet.
 
 ## Verhalten
 
-Jede an den Bot adressierte Text- oder Sprachnachricht erzeugt zunächst einen
-Timerentwurf. Der vollständige Nachrichtentext beziehungsweise das
-Parakeet-Transkript bleibt der Timerinhalt. Gemma liefert höchstens einen
-optionalen Zeitvorschlag; ungültige, fehlende oder abgeschnittene Antworten
-führen zu einer offenen Zeitauswahl. Es gibt keinen allgemeinen Chat und keine
-Intent-Klassifikation.
+Adressierte Text- und Sprachnachrichten laufen durch den normalen Gemma-Chat.
+Gemma antwortet frei und entscheidet, ob eine Erinnerung gewünscht ist. Nur für
+einen vollständigen Entwurf gibt sie eine einzelne Steuerzeile aus:
 
-Ein Entwurf wird erst nach einer ausdrücklichen Bestätigung gespeichert.
-Schnellwahl, manuelle Zeit `TT.MM.JJJJ HH:MM`, Änderung und bestätigtes Löschen
-laufen über Telegram-Buttons. Gespeicherte Timer bleiben bei `/reset` erhalten;
-`/reset` verwirft nur offene Entwürfe.
+```text
+ENTWURF | ZEIT | Werkstatt anrufen
+ENTWURF | AB_JETZT | Kaffee
+```
 
-Fällige Timer versendet ein Scheduler im Bot-Prozess ohne Modellaufruf. Die
-Zustellung ist at-least-once: Ein Absturz zwischen erfolgreichem Telegram-Versand
-und dem Speichern des Versandstatus kann zu einer Wiederholung führen. Überfällige
-Timer werden nach einem Neustart nachgeholt; gelöschte oder verschobene Timer
-werden vor dem Versand erneut geprüft.
+Das zweite Feld bezeichnet ausschließlich einen Kalenderzeitpunkt (`ZEIT`) oder
+eine Dauer ab der ursprünglichen Nachrichtenzeit (`AB_JETZT`). Die konkrete Zeit
+kommt nicht von Gemma, sondern aus Duckling. Gemma rechnet keine Zeiten aus.
+
+Duckling läuft ausschließlich auf Loopback. Zeit und Dauer werden getrennt
+abgefragt. Python prüft Kalenderbezug, lokale Wanduhr, DST-Lücke, doppelte Stunde,
+Vergangenheit und mehrere oder fehlende Angaben. Bei Unklarheit wird gefragt.
+
+Ein Entwurf wird erst nach einer ausdrücklichen Bestätigung per Inline-Button
+gespeichert. Der Entwurf zeigt Inhalt, Wochentag, Datum und Uhrzeit sowie
+Bestätigen, Ändern und Verwerfen. Ein „Danke“ oder „Ja“ schreibt nichts.
+Gespeicherte Timer bleiben bei `/reset` erhalten. Der Scheduler versendet fällige
+Timer ohne Modellaufruf; die Zustellung ist at-least-once.
 
 ## Start
-
-Python ab 3.11 mit den Abhängigkeiten aus `pyproject.toml`, ein lokales
-LiteRT-Modell und für Spracheingabe ein separates Parakeet-venv werden benötigt.
-Die Anwendung liest nur Prozessvariablen. Das externe systemd-EnvironmentFile
-bleibt außerhalb des Repositorys.
 
 ```bash
 python -m unittest discover -v
@@ -40,20 +39,21 @@ python app.py
 Der Timerdienst wird manuell gestartet und nicht aktiviert:
 
 ```bash
-systemctl start g4c-ctx-timer.service
-systemctl status g4c-ctx-timer.service
+systemctl start g4c-ctx-gemma-duckling.service
+systemctl status g4c-ctx-gemma-duckling.service
 ```
 
-Die Vorlage steht in `deploy/systemd/g4c-ctx-timer.service.example`. Sie besitzt
-bewusst keinen `[Install]`-Abschnitt und `Restart=no`. Pro Bot-Token darf nur ein
-Polling-Dienst laufen.
+Duckling wird separat lokal gestartet, zum Beispiel als temporärer Container auf
+`127.0.0.1:18739` ohne Restart-Policy. Die Vorlage des Bot-Dienstes steht in
+`deploy/systemd/g4c-ctx-gemma-duckling.service.example`; sie besitzt keinen
+`[Install]`-Abschnitt und `Restart=no`.
 
 ## Befehle
 
 - `/start`, `/help`: kurze Bedienhilfe
 - `/status`: offene Timer und Schedulerstatus
 - `/liste`: überfällige, heutige, morgige, kommende und alle offenen Timer
-- `/reset`: offene Entwürfe verwerfen; gespeicherte Timer bleiben erhalten
+- `/reset`: offene Entwürfe und Gesprächsbezug verwerfen
 
 Nur erlaubte Nutzer können den Bot ansprechen. Gruppen benötigen zusätzlich
 eine freigegebene Gruppen-ID; leere Gruppenliste sperrt alle Gruppen. In
@@ -64,9 +64,7 @@ gespeicherten Timers ist nur für den Ersteller möglich.
 ## Speicherung
 
 Die Timer liegen in `STATE_DIR/timers.sqlite3`. Die Datenbank enthält ID,
-Chat-ID, Ersteller-ID, Inhalt, Fälligkeit in UTC und Versandzeitpunkt. Der
-Dienst verwendet einen eigenen State-Bereich; bestehende Kalenderdatenbanken
-werden nicht geöffnet oder verändert.
+Chat-ID, Ersteller-ID, Inhalt, Fälligkeit in UTC und Versandzeitpunkt.
 
 ## Variablen
 
@@ -81,6 +79,9 @@ werden nicht geöffnet oder verändert.
 | `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Ausgabelimit, Standard `320` |
+| `DUCKLING_HOST` | Duckling-Host, Standard `127.0.0.1` |
+| `DUCKLING_PORT` | Duckling-Port, Standard `18739` |
+| `DUCKLING_TIMEOUT` | Duckling-Timeout in Sekunden, Standard `3` |
 | `PARAKEET_ENABLED` | lokale Spracheingabe, Standard `0` |
 | `PARAKEET_PRELOAD` | Worker beim Dienststart laden, Standard `1` |
 | `PARAKEET_VENV_PYTHON` | Python des separaten Parakeet-venv |
@@ -92,6 +93,3 @@ werden nicht geöffnet oder verändert.
 | `PARAKEET_TIMEOUT` | Transkriptionslimit, Standard `120` |
 | `PARAKEET_MAX_BYTES` | maximale Audiodatei |
 | `PARAKEET_MAX_SECONDS` | maximale Audiodauer |
-
-Fehlt das Token, ist die Nutzerliste leer oder enthält eine ID keinen gültigen
-Ganzzahlwert, startet die Anwendung nicht.

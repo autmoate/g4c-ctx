@@ -13,13 +13,6 @@ TZ = ZoneInfo("Europe/Berlin")
 NOW = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
 
 
-class FakeIntent:
-    def suggest(self, text, now):
-        return SimpleNamespace(
-            due_at=NOW + timedelta(minutes=15), status="ok", detail=""
-        )
-
-
 class FakeUser:
     def __init__(self, user_id=1):
         self.id = user_id
@@ -52,7 +45,6 @@ class TimerFlowTests(unittest.IsolatedAsyncioTestCase):
         self.core = TimerCore(
             self.store,
             TZ,
-            intent=FakeIntent(),
             allowed_user_ids={1},
             allowed_group_ids={-1001},
             clock=lambda: NOW,
