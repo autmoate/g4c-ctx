@@ -1,30 +1,32 @@
-"""Telegram transport, allowlist, shared group calendar and commands."""
+"""Telegram transport, permissions, commands and the natural chat path."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
-from datetime import datetime
-from typing import TYPE_CHECKING
 
 from telegram import Update
-from telegram.ext import ContextTypes
+from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from modules.config import Config
-from modules.context import ContextLimitError, SessionKey
-from modules.formatting import plain_telegram_text
+from modules.context import ChatManager, ContextLimitError, SessionKey, TurnResult
 from modules.stt import SttError, SttManager
-from modules.users import UserDirectory
-
-if TYPE_CHECKING:
-    from modules.calendar_intent import CalendarIntentManager
 
 log = logging.getLogger("g4c_ctx.bot")
 
 COMMANDS = {"/start", "/help", "/reset", "/status"}
 MAX_TEXT = 3500
-SLOW_STATUS_SECONDS = 9.0
+SLOW_STATUS_SECONDS = 1.0
 SLOW_STATUS_TEXT = "Einen Moment…"
+HELP_TEXT = (
+    "Ich bin dein persönlicher Assistent. Schreib mir einfach natürlich.\n\n"
+    "/status zeigt das Kontextbudget.\n"
+    "/reset startet ein neues Gespräch."
+)
+
+
+class _VoiceError(RuntimeError):
+    pass
 
 
 def _is_allowed(update: Update, config: Config) -> bool:
@@ -115,35 +117,22 @@ def _command_for_me(text: str, username: str) -> str | None:
     return base.lower()
 
 
-def _message_time(update: Update, config: Config) -> datetime:
-    message = update.effective_message
-    when = getattr(message, "date", None) if message is not None else None
-    if when is None:
-        when = datetime.now(config.timezone)
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=config.timezone)
-    return when.astimezone(config.timezone)
-
-
 def _status_text(
     message_count: int,
-    appointment_count: int,
     token_count: int,
     context_tokens: int,
 ) -> str:
     percent = round(token_count * 100 / context_tokens) if context_tokens else 0
     used = f"{token_count:,}".replace(",", ".")
     limit = f"{context_tokens:,}".replace(",", ".")
-    parts = [
-        f"Kontextbudget inkl. Antwort: {used}/{limit} Token ({percent} %)",
-        f"Verlauf: {message_count} Nachrichten",
-        f"Kalender: {appointment_count} Termine",
-    ]
-    return " · ".join(parts)
+    return (
+        f"Kontextbudget inkl. Antwort: {used}/{limit} Token ({percent} %) · "
+        f"Verlauf: {message_count} Nachrichten"
+    )
 
 
 async def _deliver_result(message, text: str, status=None) -> None:
-    chunks = _split_text(plain_telegram_text(text))
+    chunks = _split_text(text)
     if not chunks:
         if status is not None:
             await status.edit_text("Fertig.")
@@ -174,84 +163,22 @@ async def _error_with_status(message, status, text: str) -> None:
     await message.reply_text(text)
 
 
-async def _handle_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    config: Config,
-    manager: CalendarIntentManager,
-) -> None:
-    message = update.effective_message
-    text = (message.text or "").strip()
-    command = _command_for_me(text, context.bot.username or "")
-    if command not in COMMANDS:
-        return
-    if command in ("/start", "/help"):
-        await message.reply_text(manager.help_text)
-    elif command == "/reset":
-        manager.reset(_key(update))
-        await message.reply_text(manager.reset_text)
-    elif command == "/status":
-        session = manager.get(_key(update))
-        await message.reply_text(
-            manager.status_prefix + _status_text(
-                session.message_count, len(session.state.appointments),
-                session.token_count, config.context_tokens,
-            )
-        )
-
-
-async def _handle_text(
-    update: Update,
-    config: Config,
-    manager: CalendarIntentManager,
-    username: str,
-    label: str,
-    *,
-    allow_status: bool,
-    text_override: str | None = None,
-):
-    message = update.effective_message
-    text = (text_override if text_override is not None else message.text or "").strip()
-    if not text:
-        return None, None
-    if text_override is None and username:
-        text = _strip_mention(text, username)
-    if not text:
-        return None, None
-    key = _key(update)
-    session = manager.get(key)
-    await message.chat.send_action("typing")
-    task = asyncio.create_task(
-        asyncio.to_thread(
-            session.send, text, _message_time(update, config), label
-        )
-    )
+async def _with_placeholder(message, work) -> tuple[object | None, object | None, Exception | None]:
+    task = asyncio.create_task(work)
+    done, _ = await asyncio.wait({task}, timeout=SLOW_STATUS_SECONDS)
     status = None
-    if allow_status:
-        done, _ = await asyncio.wait({task}, timeout=SLOW_STATUS_SECONDS)
-        if task not in done:
-            try:
-                status = await message.reply_text(SLOW_STATUS_TEXT)
-            except Exception:
-                status = None
+    if task not in done:
+        try:
+            status = await message.reply_text(SLOW_STATUS_TEXT)
+        except Exception:
+            status = None
     try:
-        result = await task
-    except ContextLimitError:
-        await _error_with_status(
-            message,
-            status,
-            "Die Nachricht ist für den aktuellen Kontext zu lang. Bitte kürze "
-            "sie oder starte mit /reset ein neues Gespräch.",
-        )
-        return None, None
+        return await task, status, None
     except Exception as exc:
-        log.error("Inferenz fehlgeschlagen: %s", type(exc).__name__)
-        await _error_with_status(
-            message,
-            status,
-            "Ich konnte gerade nicht antworten. Bitte versuch es noch einmal.",
-        )
-        return None, None
+        return None, status, exc
+
+
+async def _deliver_turn(message, result: TurnResult, status) -> None:
     if result.trimmed:
         await message.reply_text(
             "Hinweis: Ältere Beiträge wurden wegen der Kontextgrenze entfernt."
@@ -261,14 +188,78 @@ async def _handle_text(
             "Hinweis: Die Antwort hat das Ausgabelimit erreicht und kann "
             "unvollständig sein."
         )
-    return result, status
+    await _deliver_result(message, result.text, status)
+
+
+async def _handle_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    config: Config,
+    manager: ChatManager,
+) -> None:
+    message = update.effective_message
+    text = (message.text or "").strip()
+    command = _command_for_me(text, context.bot.username or "")
+    if command not in COMMANDS:
+        return
+    if command in ("/start", "/help"):
+        await message.reply_text(HELP_TEXT)
+    elif command == "/reset":
+        manager.reset(_key(update))
+        await message.reply_text("Neues Gespräch gestartet.")
+    elif command == "/status":
+        token_count, message_count = manager.status(_key(update))
+        await message.reply_text(
+            _status_text(message_count, token_count, config.context_tokens)
+        )
+
+
+async def _handle_text(
+    update: Update,
+    config: Config,
+    manager: ChatManager,
+    username: str,
+    *,
+    text_override: str | None = None,
+) -> None:
+    message = update.effective_message
+    text = (text_override if text_override is not None else message.text or "").strip()
+    if not text:
+        return
+    if text_override is None and username:
+        text = _strip_mention(text, username)
+    if not text:
+        return
+    key = _key(update)
+    await message.chat.send_action("typing")
+
+    async def work():
+        return await asyncio.to_thread(manager.send, key, text)
+
+    result, status, error = await _with_placeholder(message, work())
+    if error is not None:
+        if isinstance(error, ContextLimitError):
+            await _error_with_status(
+                message,
+                status,
+                "Die Nachricht ist für den aktuellen Kontext zu lang. Bitte kürze "
+                "sie oder starte mit /reset ein neues Gespräch.",
+            )
+        else:
+            log.error("Inferenz fehlgeschlagen: %s", type(error).__name__)
+            await _error_with_status(
+                message,
+                status,
+                "Ich konnte gerade nicht antworten. Bitte versuch es noch einmal.",
+            )
+        return
+    await _deliver_turn(message, result, status)
 
 
 async def _handle_audio(
     update: Update,
     config: Config,
-    manager: CalendarIntentManager,
-    directory: UserDirectory,
+    manager: ChatManager,
     stt: SttManager | None,
 ) -> None:
     message = update.effective_message
@@ -291,57 +282,57 @@ async def _handle_audio(
     if size > config.parakeet_max_bytes:
         await message.reply_text("Die Audiodatei ist zu groß.")
         return
-    try:
-        telegram_file = await media.get_file()
-        data = bytes(await telegram_file.download_as_bytearray())
-    except Exception as exc:
-        log.error("Audio-Download fehlgeschlagen: %s", type(exc).__name__)
-        await message.reply_text("Die Audiodatei konnte nicht geladen werden.")
-        return
-    if len(data) > config.parakeet_max_bytes:
-        await message.reply_text("Die Audiodatei ist zu groß.")
-        return
-    suffix = ".ogg"
-    file_path = getattr(telegram_file, "file_path", "") or ""
-    if "." in file_path.rsplit("/", 1)[-1]:
-        suffix = "." + file_path.rsplit(".", 1)[-1].lower()
     await message.chat.send_action("typing")
-    try:
-        transcript = await asyncio.to_thread(stt.transcribe_audio, data, suffix)
-    except SttError as exc:
-        log.error("STT fehlgeschlagen: %s", type(exc).__name__)
-        await message.reply_text(str(exc))
+
+    async def work() -> TurnResult:
+        try:
+            telegram_file = await media.get_file()
+            data = bytes(await telegram_file.download_as_bytearray())
+        except Exception as exc:
+            raise _VoiceError("Die Audiodatei konnte nicht geladen werden.") from exc
+        if len(data) > config.parakeet_max_bytes:
+            raise _VoiceError("Die Audiodatei ist zu groß.")
+        suffix = ".ogg"
+        file_path = getattr(telegram_file, "file_path", "") or ""
+        if "." in file_path.rsplit("/", 1)[-1]:
+            suffix = "." + file_path.rsplit(".", 1)[-1].lower()
+        try:
+            transcript = await asyncio.to_thread(stt.transcribe_audio, data, suffix)
+        except SttError as exc:
+            raise _VoiceError(str(exc)) from exc
+        except Exception as exc:
+            raise _VoiceError("Die Sprachnachricht konnte nicht verarbeitet werden.") from exc
+        if not transcript:
+            raise _VoiceError("Ich habe nichts verstanden. Bitte sprich noch einmal deutlich.")
+        return await asyncio.to_thread(manager.send, _key(update), transcript)
+
+    result, status, error = await _with_placeholder(message, work())
+    if error is not None:
+        if isinstance(error, _VoiceError):
+            await _error_with_status(message, status, str(error))
+        elif isinstance(error, ContextLimitError):
+            await _error_with_status(
+                message,
+                status,
+                "Die Nachricht ist für den aktuellen Kontext zu lang. Bitte kürze "
+                "sie oder starte mit /reset ein neues Gespräch.",
+            )
+        else:
+            log.error("Sprachverarbeitung fehlgeschlagen: %s", type(error).__name__)
+            await _error_with_status(
+                message,
+                status,
+                "Die Sprachnachricht konnte nicht verarbeitet werden.",
+            )
         return
-    except Exception as exc:
-        log.error("STT unerwartet fehlgeschlagen: %s", type(exc).__name__)
-        await message.reply_text("Die Sprachnachricht konnte nicht verarbeitet werden.")
-        return
-    if not transcript:
-        await message.reply_text(
-            "Ich habe nichts verstanden. Bitte sprich noch einmal deutlich."
-        )
-        return
-    label = directory.label(user)
-    result, status = await _handle_text(
-        update,
-        config,
-        manager,
-        "",
-        label,
-        allow_status=True,
-        text_override=transcript,
-    )
-    if result is None:
-        return
-    await _deliver_result(message, result.text, status)
+    await _deliver_turn(message, result, status)
 
 
 async def _on_update(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     config: Config,
-    manager: CalendarIntentManager,
-    directory: UserDirectory,
+    manager: ChatManager,
     stt: SttManager | None,
 ) -> None:
     message = update.effective_message
@@ -359,27 +350,21 @@ async def _on_update(
         await _handle_command(update, context, config, manager)
         return
     if message.voice or message.audio:
-        await _handle_audio(update, config, manager, directory, stt)
+        await _handle_audio(update, config, manager, stt)
         return
     if message.document:
         await message.reply_text("Dokumente werden noch nicht verarbeitet.")
         return
     if not text:
         return
-    result, status = await _handle_text(
-        update,
-        config,
-        manager,
-        bot.username or "",
-        directory.label(user),
-        allow_status=chat.type == "private",
-    )
-    if result is None:
-        return
-    if chat.type in ("group", "supergroup"):
-        if result.text:
-            await _deliver_result(message, result.text, status)
-        elif status is not None:
-            await status.delete()
-        return
-    await _deliver_result(message, result.text, status)
+    await _handle_text(update, config, manager, bot.username or "")
+
+
+def run_bot(config: Config, manager: ChatManager, stt: SttManager | None) -> None:
+    async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await _on_update(update, context, config, manager, stt)
+
+    application = Application.builder().token(config.telegram_token).build()
+    application.add_handler(MessageHandler(filters.ALL, handler))
+    log.info("Chat-Dienst gestartet")
+    application.run_polling(drop_pending_updates=True)

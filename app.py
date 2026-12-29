@@ -1,12 +1,16 @@
-"""Start the local Gemma and Duckling Telegram experiment."""
+"""Start the local Gemma and Parakeet Telegram assistant."""
 from __future__ import annotations
 
 import argparse
 import logging
 import sys
 
-from modules.config import ConfigError, load_config
+from modules.config import Config, ConfigError, load_config
+from modules.context import ChatManager
 from modules.gemma import GemmaEngine
+from modules.prompts import SYSTEM_PROMPT
+from modules.stt import SttManager
+from modules.telegram_bot import run_bot
 
 
 def _configure_logging() -> None:
@@ -18,6 +22,22 @@ def _configure_logging() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     for noisy in ("telegram", "telegram.ext"):
         logging.getLogger(noisy).setLevel(logging.CRITICAL)
+
+
+def _make_stt(config: Config) -> SttManager | None:
+    if not config.parakeet_enabled or config.parakeet_python is None:
+        return None
+    return SttManager(
+        python=config.parakeet_python,
+        worker=config.parakeet_worker,
+        model=config.parakeet_model,
+        cache=config.parakeet_cache,
+        host=config.parakeet_host,
+        port=config.parakeet_port,
+        start_timeout=config.parakeet_start_timeout,
+        timeout=config.parakeet_timeout,
+        max_bytes=config.parakeet_max_bytes,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,14 +59,30 @@ def main(argv: list[str] | None = None) -> int:
         context_tokens=config.context_tokens,
         output_tokens=config.output_tokens,
     )
+    manager = ChatManager(
+        engine,
+        system_prompt=SYSTEM_PROMPT,
+        context_tokens=config.context_tokens,
+        output_tokens=config.output_tokens,
+    )
+    stt = _make_stt(config)
     try:
-        from modules.timer_bot import run_gemma_duckling_bot
-
-        run_gemma_duckling_bot(config, engine)
+        if stt is not None and config.parakeet_preload:
+            try:
+                stt.ensure_started()
+                logging.getLogger("g4c_ctx").info("Parakeet vorgeladen")
+            except Exception as exc:
+                logging.getLogger("g4c_ctx").error(
+                    "Parakeet-Preload fehlgeschlagen: %s", type(exc).__name__
+                )
+        run_bot(config, manager, stt)
     except Exception as exc:
         logging.getLogger("g4c_ctx").error("Bot beendet: %s", type(exc).__name__)
         return 1
     finally:
+        manager.close()
+        if stt is not None:
+            stt.close()
         engine.close()
     return 0
 

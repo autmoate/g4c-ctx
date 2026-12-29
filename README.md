@@ -1,32 +1,20 @@
-# g4c-ctx Gemma Duckling
+# g4c-ctx runtime base
 
-Lokaler Telegram-Erinnerungsassistent mit Gemma 4 E2B IT, Duckling und
-optionaler lokaler Spracherkennung über Parakeet.
+Minimaler lokaler Telegram-Chat mit Gemma 4 E2B IT und optionaler lokaler
+Spracherkennung über Parakeet. Kein Kalender, keine Timer, kein Duckling, keine
+SQLite-Fachlogik.
 
 ## Verhalten
 
-Adressierte Text- und Sprachnachrichten laufen durch den normalen Gemma-Chat.
-Gemma antwortet frei und entscheidet, ob eine Erinnerung gewünscht ist. Nur für
-einen vollständigen Entwurf gibt sie eine einzelne Steuerzeile aus:
+Adressierte Text- und Sprachnachrichten laufen durch genau eine native
+LiteRT-Konversation. Gemma antwortet frei auf Deutsch; es gibt kein
+Ausgabeprotokoll, kein JSON-Schema, kein Tool-Calling und kein Constrained
+Decoding. Der Systemprompt steht ausschließlich in `modules/prompts.py`.
 
-```text
-ENTWURF | ZEIT | Werkstatt anrufen
-ENTWURF | AB_JETZT | Kaffee
-```
-
-Das zweite Feld bezeichnet ausschließlich einen Kalenderzeitpunkt (`ZEIT`) oder
-eine Dauer ab der ursprünglichen Nachrichtenzeit (`AB_JETZT`). Die konkrete Zeit
-kommt nicht von Gemma, sondern aus Duckling. Gemma rechnet keine Zeiten aus.
-
-Duckling läuft ausschließlich auf Loopback. Zeit und Dauer werden getrennt
-abgefragt. Python prüft Kalenderbezug, lokale Wanduhr, DST-Lücke, doppelte Stunde,
-Vergangenheit und mehrere oder fehlende Angaben. Bei Unklarheit wird gefragt.
-
-Ein Entwurf wird erst nach einer ausdrücklichen Bestätigung per Inline-Button
-gespeichert. Der Entwurf zeigt Inhalt, Wochentag, Datum und Uhrzeit sowie
-Bestätigen, Ändern und Verwerfen. Ein „Danke“ oder „Ja“ schreibt nichts.
-Gespeicherte Timer bleiben bei `/reset` erhalten. Der Scheduler versendet fällige
-Timer ohne Modellaufruf; die Zustellung ist at-least-once.
+Der Gesprächsverlauf bleibt nur im RAM. Private und Gruppenkontexte sind
+getrennt. Bei vollem Kontext werden die ältesten vollständigen Gesprächszüge
+verworfen; `/reset` setzt nur die betreffende Sitzung zurück. Es gibt keine
+Summary und keine Persistenz von Gesprächen.
 
 ## Start
 
@@ -36,35 +24,26 @@ python app.py --check
 python app.py
 ```
 
-Der Timerdienst wird manuell gestartet und nicht aktiviert:
+Der Dienst wird manuell gestartet und nicht aktiviert:
 
 ```bash
-systemctl start g4c-ctx-gemma-duckling.service
-systemctl status g4c-ctx-gemma-duckling.service
+systemctl start g4c-ctx-chat.service
+systemctl status g4c-ctx-chat.service
 ```
 
-Duckling wird separat lokal gestartet, zum Beispiel als temporärer Container auf
-`127.0.0.1:18739` ohne Restart-Policy. Die Vorlage des Bot-Dienstes steht in
-`deploy/systemd/g4c-ctx-gemma-duckling.service.example`; sie besitzt keinen
-`[Install]`-Abschnitt und `Restart=no`.
+Die Vorlage steht in `deploy/systemd/g4c-ctx-chat.service.example`; sie besitzt
+keinen `[Install]`-Abschnitt und `Restart=no`. Parakeet wird lokal und
+vorgeladen betrieben.
 
 ## Befehle
 
 - `/start`, `/help`: kurze Bedienhilfe
-- `/status`: offene Timer und Schedulerstatus
-- `/liste`: überfällige, heutige, morgige, kommende und alle offenen Timer
-- `/reset`: offene Entwürfe und Gesprächsbezug verwerfen
+- `/status`: Kontextbudget und Nachrichtenzahl
+- `/reset`: neues Gespräch für diese Sitzung
 
 Nur erlaubte Nutzer können den Bot ansprechen. Gruppen benötigen zusätzlich
 eine freigegebene Gruppen-ID; leere Gruppenliste sperrt alle Gruppen. In
 Gruppen wird der Bot per Erwähnung, Antwort oder Befehl angesprochen.
-Sprachnachrichten dort nur als Antwort auf den Bot. Ändern und Löschen eines
-gespeicherten Timers ist nur für den Ersteller möglich.
-
-## Speicherung
-
-Die Timer liegen in `STATE_DIR/timers.sqlite3`. Die Datenbank enthält ID,
-Chat-ID, Ersteller-ID, Inhalt, Fälligkeit in UTC und Versandzeitpunkt.
 
 ## Variablen
 
@@ -73,15 +52,10 @@ Chat-ID, Ersteller-ID, Inhalt, Fälligkeit in UTC und Versandzeitpunkt.
 | `TELEGRAM_BOT_TOKEN` | Bot-Token |
 | `TELEGRAM_ALLOWED_USER_IDS` | erlaubte numerische Nutzer-IDs, Komma-getrennt |
 | `TELEGRAM_ALLOWED_GROUP_IDS` | erlaubte negative Gruppen-IDs, leer = alle Gruppen gesperrt |
-| `TELEGRAM_USER_LABELS` | optionale feste Labels: `<id>:Name,<id>:Name` |
 | `GEMMA_MODEL_PATH` | Pfad zum lokalen Modell |
-| `STATE_DIR` | Basisverzeichnis für `timers.sqlite3` und Parakeet-Cache |
-| `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
+| `STATE_DIR` | Basisverzeichnis für den Parakeet-Cache |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Ausgabelimit, Standard `320` |
-| `DUCKLING_HOST` | Duckling-Host, Standard `127.0.0.1` |
-| `DUCKLING_PORT` | Duckling-Port, Standard `18739` |
-| `DUCKLING_TIMEOUT` | Duckling-Timeout in Sekunden, Standard `3` |
 | `PARAKEET_ENABLED` | lokale Spracheingabe, Standard `0` |
 | `PARAKEET_PRELOAD` | Worker beim Dienststart laden, Standard `1` |
 | `PARAKEET_VENV_PYTHON` | Python des separaten Parakeet-venv |

@@ -26,11 +26,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.context_tokens, 4096)
         self.assertEqual(cfg.output_tokens, 320)
 
-    def test_user_labels(self):
-        env = dict(self.base, TELEGRAM_USER_LABELS="1:Alice,2:Bob")
-        cfg = load_config(env)
-        self.assertEqual(cfg.user_labels, {1: "Alice", 2: "Bob"})
-
     def test_parakeet_requires_files_when_enabled(self):
         worker = Path(self.tmp.name) / "worker.py"
         worker.write_text("", encoding="utf-8")
@@ -52,21 +47,10 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(dict(env, PARAKEET_MODEL_PATH=str(Path(self.tmp.name) / "missing")))
 
-    def test_unknown_label_fails_closed(self):
-        env = dict(self.base, TELEGRAM_USER_LABELS="99:Alice")
-        with self.assertRaises(ConfigError):
-            load_config(env)
-
-    def test_broken_label_fails_closed(self):
-        env = dict(self.base, TELEGRAM_USER_LABELS="1")
-        with self.assertRaises(ConfigError):
-            load_config(env)
-
     def test_negative_group_ids_are_exact(self):
         env = dict(self.base, TELEGRAM_ALLOWED_GROUP_IDS="-100123,-42")
         cfg = load_config(env)
         self.assertEqual(cfg.allowed_group_ids, frozenset({-100123, -42}))
-
 
     def test_explicit_empty_user_list_blocks_legacy_value(self):
         env = dict(
@@ -121,6 +105,11 @@ class ConfigTests(unittest.TestCase):
     def test_environment_is_not_discovered_implicitly(self):
         with self.assertRaises(ConfigError):
             load_config({})
+
+    def test_output_limit_must_leave_room(self):
+        env = dict(self.base, CONTEXT_TOKENS="600", OUTPUT_TOKENS="200")
+        with self.assertRaises(ConfigError):
+            load_config(env)
 
 
 if __name__ == "__main__":

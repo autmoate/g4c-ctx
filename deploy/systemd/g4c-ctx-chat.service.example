@@ -1,5 +1,5 @@
 [Unit]
-Description=g4c-ctx Gemma Duckling Telegram experiment (manual start)
+Description=g4c-ctx natural Telegram chat (manual start)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,31 +7,27 @@ Wants=network-online.target
 Type=simple
 User=<service-user>
 Group=<service-group>
-WorkingDirectory=/path/to/g4c-ctx-gemma-duckling
+WorkingDirectory=/path/to/g4c-ctx
 EnvironmentFile=/path/to/external.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=HOME=/path/to/state
 Environment=STATE_DIR=/path/to/state
 Environment=GEMMA_MODEL_PATH=/path/to/models/gemma4-e2b/model.litertlm
-Environment=TIMEZONE=Europe/Berlin
 Environment=CONTEXT_TOKENS=4096
 Environment=OUTPUT_TOKENS=320
 Environment=PARAKEET_ENABLED=1
 Environment=PARAKEET_PRELOAD=1
 Environment=PARAKEET_VENV_PYTHON=/path/to/parakeet-venv/bin/python
 Environment=PARAKEET_MODEL_PATH=/path/to/models/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm
-Environment=PARAKEET_WORKER=/path/to/g4c-ctx-gemma-duckling/scripts/parakeet_worker.py
+Environment=PARAKEET_WORKER=/path/to/g4c-ctx/scripts/parakeet_worker.py
 Environment=PARAKEET_CACHE=/path/to/state/parakeet-cache
 Environment=PARAKEET_PORT=8093
 Environment=PARAKEET_START_TIMEOUT=60
 Environment=PARAKEET_TIMEOUT=120
 Environment=PARAKEET_MAX_BYTES=26214400
 Environment=PARAKEET_MAX_SECONDS=120
-Environment=DUCKLING_HOST=127.0.0.1
-Environment=DUCKLING_PORT=18739
-Environment=DUCKLING_TIMEOUT=3
-StateDirectory=g4c-ctx-gemma-duckling
+StateDirectory=g4c-ctx-chat
 StateDirectoryMode=0700
 ExecStartPre=/path/to/venv/bin/python app.py --check
 ExecStart=/path/to/venv/bin/python -u app.py
