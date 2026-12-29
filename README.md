@@ -1,34 +1,35 @@
-# g4c-ctx
+# g4c-ctx Timer
 
-Lokaler Telegram-Kalender mit Gemma 4 E2B IT und optionaler
-Spracherkennung über Parakeet. Termine werden dauerhaft in einer lokalen
-SQLite-Datei gespeichert.
+Lokaler Telegram-Timer mit Gemma 4 E2B IT und optionaler lokaler
+Spracherkennung über Parakeet. Gespeichert werden ausschließlich einmalige
+Timer in einer lokalen SQLite-Datei.
 
-## Was gespeichert wird
+## Verhalten
 
-Je Privatnutzer und je Gruppe gibt es einen eigenen Kalender in SQLite. Beim
-ersten Zugriff ist er leer. Eine Anfrage bekommt aktuelle und zukünftige
-Termine sowie bis zu sechs Gesprächsrunden. Vergangene, abgeschlossene Termine
-bleiben gespeichert, werden aber nicht mehr in den Modellkontext gegeben.
-Zeitraumabfragen und vollständige Listen liest Python aus dem gesamten
-Datenbestand.
+Jede an den Bot adressierte Text- oder Sprachnachricht erzeugt zunächst einen
+Timerentwurf. Der vollständige Nachrichtentext beziehungsweise das
+Parakeet-Transkript bleibt der Timerinhalt. Gemma liefert höchstens einen
+optionalen Zeitvorschlag; ungültige, fehlende oder abgeschnittene Antworten
+führen zu einer offenen Zeitauswahl. Es gibt keinen allgemeinen Chat und keine
+Intent-Klassifikation.
 
-`/reset` löscht ausschließlich den Gesprächsverlauf; die Termine bleiben
-erhalten. Ein Prozessneustart verliert keine Termine. Frühere Kalenderdateien
-und Backups werden weder geladen noch gelöscht. Der Bot verwaltet keine
-Telegram-Chatverläufe auf den Telegram-Servern.
+Ein Entwurf wird erst nach einer ausdrücklichen Bestätigung gespeichert.
+Schnellwahl, manuelle Zeit `TT.MM.JJJJ HH:MM`, Änderung und bestätigtes Löschen
+laufen über Telegram-Buttons. Gespeicherte Timer bleiben bei `/reset` erhalten;
+`/reset` verwirft nur offene Entwürfe.
 
-Änderungen und Absagen sind nur für Termin-IDs erlaubt, die im übergebenen
-Kalenderauszug enthalten waren. Eine ungültige Auswahl wird vollständig und
-atomar abgelehnt. Das Feld `antworten` behauptet nie eine ausgeführte Änderung.
+Fällige Timer versendet ein Scheduler im Bot-Prozess ohne Modellaufruf. Die
+Zustellung ist at-least-once: Ein Absturz zwischen erfolgreichem Telegram-Versand
+und dem Speichern des Versandstatus kann zu einer Wiederholung führen. Überfällige
+Timer werden nach einem Neustart nachgeholt; gelöschte oder verschobene Timer
+werden vor dem Versand erneut geprüft.
 
 ## Start
 
-Python ab 3.11 mit den Abhängigkeiten aus `pyproject.toml` und ein lokales
-LiteRT-Modell werden benötigt. Die Anwendung liest nur Prozessvariablen.
-Das externe systemd-EnvironmentFile bleibt außerhalb des Repositorys.
-Die Vorlage steht in `deploy/systemd/g4c-ctx.service.example`.
-Pro Bot-Token darf nur ein Polling-Dienst laufen.
+Python ab 3.11 mit den Abhängigkeiten aus `pyproject.toml`, ein lokales
+LiteRT-Modell und für Spracheingabe ein separates Parakeet-venv werden benötigt.
+Die Anwendung liest nur Prozessvariablen. Das externe systemd-EnvironmentFile
+bleibt außerhalb des Repositorys.
 
 ```bash
 python -m unittest discover -v
@@ -36,13 +37,36 @@ python app.py --check
 python app.py
 ```
 
-Der frühere Aufruf `python app.py --calendar-intent` startet denselben Pfad.
-`--experiment` ist entfallen. `/help`, `/status` und `/reset` bleiben verfügbar.
+Der Timerdienst wird manuell gestartet und nicht aktiviert:
+
+```bash
+systemctl start g4c-ctx-timer.service
+systemctl status g4c-ctx-timer.service
+```
+
+Die Vorlage steht in `deploy/systemd/g4c-ctx-timer.service.example`. Sie besitzt
+bewusst keinen `[Install]`-Abschnitt und `Restart=no`. Pro Bot-Token darf nur ein
+Polling-Dienst laufen.
+
+## Befehle
+
+- `/start`, `/help`: kurze Bedienhilfe
+- `/status`: offene Timer und Schedulerstatus
+- `/liste`: überfällige, heutige, morgige, kommende und alle offenen Timer
+- `/reset`: offene Entwürfe verwerfen; gespeicherte Timer bleiben erhalten
 
 Nur erlaubte Nutzer können den Bot ansprechen. Gruppen benötigen zusätzlich
-eine freigegebene Gruppen-ID. Erlaubte Mitglieder bearbeiten gemeinsam den
-Gruppenkalender. Antworten sind für die ganze Gruppe sichtbar. Text per
-Erwähnung oder Antwort, Sprachnachrichten als Antwort auf den Bot.
+eine freigegebene Gruppen-ID; leere Gruppenliste sperrt alle Gruppen. In
+Gruppen wird der Bot per Erwähnung, Antwort oder Befehl angesprochen.
+Sprachnachrichten dort nur als Antwort auf den Bot. Ändern und Löschen eines
+gespeicherten Timers ist nur für den Ersteller möglich.
+
+## Speicherung
+
+Die Timer liegen in `STATE_DIR/timers.sqlite3`. Die Datenbank enthält ID,
+Chat-ID, Ersteller-ID, Inhalt, Fälligkeit in UTC und Versandzeitpunkt. Der
+Dienst verwendet einen eigenen State-Bereich; bestehende Kalenderdatenbanken
+werden nicht geöffnet oder verändert.
 
 ## Variablen
 
@@ -53,10 +77,10 @@ Erwähnung oder Antwort, Sprachnachrichten als Antwort auf den Bot.
 | `TELEGRAM_ALLOWED_GROUP_IDS` | erlaubte negative Gruppen-IDs, leer = alle Gruppen gesperrt |
 | `TELEGRAM_USER_LABELS` | optionale feste Labels: `<id>:Name,<id>:Name` |
 | `GEMMA_MODEL_PATH` | Pfad zum lokalen Modell |
-| `STATE_DIR` | Basisverzeichnis für SQLite und Parakeet-Cache; Datenbank: `calendar.sqlite3` |
+| `STATE_DIR` | Basisverzeichnis für `timers.sqlite3` und Parakeet-Cache |
 | `TIMEZONE` | lokale Zeitzone, Standard `Europe/Berlin` |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
-| `OUTPUT_TOKENS` | Antwortlimit, Standard `320` |
+| `OUTPUT_TOKENS` | Ausgabelimit, Standard `320` |
 | `PARAKEET_ENABLED` | lokale Spracheingabe, Standard `0` |
 | `PARAKEET_PRELOAD` | Worker beim Dienststart laden, Standard `1` |
 | `PARAKEET_VENV_PYTHON` | Python des separaten Parakeet-venv |

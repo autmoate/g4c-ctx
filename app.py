@@ -1,4 +1,4 @@
-"""Start the in-memory Telegram calendar with one warm Gemma engine."""
+"""Start the local Telegram timer experiment."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,6 @@ import sys
 
 from modules.config import ConfigError, load_config
 from modules.gemma import GemmaEngine
-from modules.calendar_intent import run_calendar_intent_bot
 
 
 def _configure_logging() -> None:
@@ -24,7 +23,6 @@ def _configure_logging() -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--calendar-intent", action="store_true", help=argparse.SUPPRESS)  # Existing units
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -42,11 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         output_tokens=config.output_tokens,
     )
     try:
-        run_calendar_intent_bot(config, engine)
+        from modules.timer_bot import run_timer_bot
+
+        run_timer_bot(config, engine)
     except Exception as exc:
-        logging.getLogger("g4c_ctx").error(
-            "Bot beendet: %s", type(exc).__name__
-        )
+        logging.getLogger("g4c_ctx").error("Bot beendet: %s", type(exc).__name__)
         return 1
     finally:
         engine.close()

@@ -1,5 +1,5 @@
 [Unit]
-Description=g4c-ctx Telegram calendar with SQLite
+Description=g4c-ctx timer Telegram experiment (manual start)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,35 +7,39 @@ Wants=network-online.target
 Type=simple
 User=<service-user>
 Group=<service-group>
-WorkingDirectory=/path/to/g4c-ctx
-EnvironmentFile=-/etc/g4c-ctx/g4c-ctx.env
+WorkingDirectory=/path/to/g4c-timer
+EnvironmentFile=/etc/g4c-ctx.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=HOME=/var/lib/g4c-ctx
-Environment=STATE_DIR=/var/lib/g4c-ctx
+Environment=HOME=/path/to/state
+Environment=STATE_DIR=/path/to/state
+Environment=GEMMA_MODEL_PATH=/path/to/models/gemma4-e2b/model.litertlm
+Environment=TIMEZONE=Europe/Berlin
+Environment=CONTEXT_TOKENS=4096
+Environment=OUTPUT_TOKENS=320
 Environment=PARAKEET_ENABLED=1
 Environment=PARAKEET_PRELOAD=1
-Environment=PARAKEET_VENV_PYTHON=/path/to/.venv-parakeet/bin/python
-Environment=PARAKEET_MODEL_PATH=/path/to/g4c-ctx/models/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm
-Environment=PARAKEET_WORKER=/path/to/g4c-ctx/scripts/parakeet_worker.py
-Environment=PARAKEET_CACHE=/var/lib/g4c-ctx/parakeet-cache
+Environment=PARAKEET_VENV_PYTHON=/path/to/parakeet-venv/bin/python
+Environment=PARAKEET_MODEL_PATH=/path/to/models/parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm
+Environment=PARAKEET_WORKER=/path/to/g4c-timer/scripts/parakeet_worker.py
+Environment=PARAKEET_CACHE=/path/to/state/parakeet-cache
 Environment=PARAKEET_PORT=8093
 Environment=PARAKEET_START_TIMEOUT=60
 Environment=PARAKEET_TIMEOUT=120
 Environment=PARAKEET_MAX_BYTES=26214400
 Environment=PARAKEET_MAX_SECONDS=120
+StateDirectory=g4c-ctx-timer
+StateDirectoryMode=0700
+BindReadOnlyPaths=/path/to/timer-worktree:/path/to/g4c-timer
+BindReadOnlyPaths=/path/to/model-worktree:/path/to/model-view
 ExecStartPre=/path/to/venv/bin/python app.py --check
 ExecStart=/path/to/venv/bin/python -u app.py
-Restart=on-failure
-RestartPreventExitStatus=78
-RestartSec=5
+Restart=no
 TimeoutStopSec=30
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-StateDirectory=g4c-ctx
-StateDirectoryMode=0700
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
@@ -51,6 +55,3 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
 MemoryMax=4G
-
-[Install]
-WantedBy=multi-user.target

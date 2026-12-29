@@ -1,6 +1,6 @@
-# AGENTS.md — g4c-ctx
+# AGENTS.md — g4c-ctx Timer
 
-Telegram-Kalender mit lokaler SQLite-Persistenz und optionaler lokaler
+Telegram-Timer mit lokaler SQLite-Persistenz und optionaler lokaler
 Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Harte Regeln
@@ -22,29 +22,25 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Architektur
 
-- Einzige Betriebsart ist der Kalender mit SQLite-Persistenz. Der frühere
-  Dienstschalter `--calendar-intent` bleibt kompatibel. Keine Summary.
+- Einzige Betriebsart ist der Timer mit SQLite-Persistenz.
 - `app.py` lädt die Konfiguration aus Prozessvariablen und startet
-  `modules/calendar_intent.py`. Alle Updates durchlaufen `modules/telegram_bot.py`.
-- Persistenz: `modules/calendar_store.py`, SQLite unter `STATE_DIR/calendar.sqlite3`.
-  Schreibaktionen werden vor der Bestätigung atomar gespeichert.
-- `/reset` löscht nur den Gesprächsverlauf; Termine bleiben erhalten.
-- Gemma interpretiert Sprache, Bezug und Absicht in genau einem Aufruf.
+  `modules/timer_bot.py`.
+- Persistenz: `modules/timers_store.py`, SQLite unter `STATE_DIR/timers.sqlite3`.
+- Jede adressierte Text- oder Sprachnachricht erzeugt einen Entwurf. Der
+  vollständige Nachrichtentext beziehungsweise das Parakeet-Transkript bleibt
+  der Timerinhalt. Gemma liefert höchstens einen optionalen Zeitvorschlag.
   Keine Freitext-Regexe, Wortlisten, Synonyme oder Zahlworttabellen.
-  Parakeet liefert unveränderte Transkripte. Bei Unklarheit kurz nachfragen.
-- Python prüft strukturierte Daten, führt Aktionen atomar aus und zeigt
-  den echten Kalenderstand einschließlich überlappender Termine an.
-  Vergangene abgeschlossene Termine bleiben gespeichert, sind aber nicht
-  standardmäßig im Modellkontext.
-- Änderungen und Absagen sind nur für IDs erlaubt, die im tatsächlich
-  übergebenen Kalenderauszug standen. Sonst wird die gesamte Auswahl verworfen.
-- Die Aktion `antworten` darf niemals eine ausgeführte oder gespeicherte
-  Kalenderänderung behaupten; Bestätigungen kommen nur aus Python.
-- Pro Nutzer ein privater Kalender, pro Gruppe ein gemeinsamer Kalender.
-  Erlaubte Mitglieder lesen und bearbeiten gemeinsam. Absender getrennt halten.
-- Gruppen nur per Mention, Reply oder Befehl. Voice dort nur per Reply auf den Bot.
+- Ungültige, fehlende oder abgeschnittene Modellantworten führen zu einer
+  offenen Zeitauswahl. Die manuelle Bedienung funktioniert ohne Modell.
+- Schreibende Aktionen werden erst nach ausdrücklicher Bestätigung gespeichert.
+  Entwürfe sind an Chat, Ersteller und Ablauf gebunden; Ändern und Löschen
+  gespeicherter Timer ist nur für den Ersteller möglich.
+- Der Scheduler im Bot-Prozess versendet fällige Timer ohne Modellaufruf.
+  Die Zustellung ist at-least-once; gelöschte oder verschobene Timer werden vor
+  dem Versand erneut geprüft.
+- Parakeet liefert unveränderte Transkripte. Kein allgemeiner Chat und keine
+  Intent-Klassifikation.
 - Tests mit synthetischen Daten über `python -m unittest discover -v`.
-- Alte Kalenderdateien und Backups nie automatisch öffnen, ändern oder löschen.
 
 ## Sicherheit / Verhalten
 
@@ -55,3 +51,5 @@ Spracheingabe. Produktsprache Deutsch; Code und IDs englisch.
 - Keine Nachrichteninhalte, IDs oder Token-URLs loggen. Gruppenantworten sind
   öffentlich sichtbar; niemals private Chat-Inhalte in Gruppen ausgeben.
 - Telegram wird per Polling genutzt; kein Webhook. Sprache bleibt lokal.
+- Pro Bot-Token darf nur ein Polling-Prozess laufen. Der Timerdienst wird
+  manuell gestartet und nicht aktiviert.
