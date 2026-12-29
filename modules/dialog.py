@@ -226,9 +226,10 @@ class DialogManager:
         time_matches: list[TimeMatch],
         duration_matches: list[DurationMatch],
         now: datetime,
+        prior_context_time: datetime | None = None,
     ) -> DraftRequest | str:
         if control.kind == "AB_JETZT":
-            if session.context_time is not None and time_matches:
+            if prior_context_time is not None and time_matches:
                 return "Meinst du ab jetzt oder relativ zum letzten Zeitpunkt?"
             if len(duration_matches) != 1:
                 return "Wie lange ab jetzt soll ich dich erinnern?"
@@ -323,16 +324,18 @@ class DialogManager:
             pass
         except Exception as exc:
             log.error("Duckling unerwartet: %s", type(exc).__name__)
+        prior_date = session.context_date
+        prior_time = session.context_time
         self._observe_context(session, time_matches)
-        if session.context_date is None:
+        if prior_date is None:
             context_line = ""
-        elif session.context_time is not None:
+        elif prior_time is not None:
             context_line = (
-                f"\n[Kontext] offener Zeitpunkt: {session.context_date.isoformat()} "
-                f"{session.context_time:%H:%M}"
+                f"\n[Kontext] offener Zeitpunkt: {prior_date.isoformat()} "
+                f"{prior_time:%H:%M}"
             )
         else:
-            context_line = f"\n[Kontext] offener Tag: {session.context_date.isoformat()}"
+            context_line = f"\n[Kontext] offener Tag: {prior_date.isoformat()}"
         content = (
             f"[Nachricht]\n{text}\n\n"
             f"{_data_block(time_matches, duration_matches, self.timezone)}"
@@ -358,7 +361,12 @@ class DialogManager:
             )
         try:
             resolved = self._resolve(
-                control, session, time_matches, duration_matches, when
+                control,
+                session,
+                time_matches,
+                duration_matches,
+                when,
+                prior_context_time=prior_time,
             )
         except Exception as exc:
             log.error("Zeitauflösung fehlgeschlagen: %s", type(exc).__name__)
