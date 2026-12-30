@@ -29,7 +29,8 @@ Spracherkennung über Parakeet. Produktsprache Deutsch; Code und IDs englisch.
 - `modules/context.py` verwaltet native LiteRT-Konversationen im RAM, getrennt
   nach privatem Nutzer und Gruppe. Bei Überlauf werden älteste vollständige
   Gesprächszüge entfernt und die Konversation sauber rekonstruiert.
-- `modules/gemma.py` ist die unveränderte LiteRT-LM-Anbindung. Runtime-Werte:
+- `modules/gemma.py` ist die unveränderte LiteRT-LM-Anbindung. Modell:
+  Gemma 4 E2B IT, Runtime: LiteRT-LM 0.20.1, Backend: CPU/XNNPACK. Runtime-Werte:
   4.096 Kontext, 320 Ausgabetoken, Thinking aus, spekulatives Decoding aus,
   Constrained Decoding aus, kein Response-Format, kein Tool-Calling.
 - `modules/telegram_bot.py` enthält Transport, Berechtigungen, Adressierung,
@@ -42,11 +43,15 @@ Spracherkennung über Parakeet. Produktsprache Deutsch; Code und IDs englisch.
 
 ## Entwicklung
 
-- Die abgenommene Runtime-Basis und der Systemprompt bleiben unverändert.
-- Jedes Experiment startet vom freigegebenen Referenztag `runtime-v1`.
+- `main` ist der stabile, abgenommene Grundstand. `runtime-v1` ist der
+  unveränderliche Ausgangspunkt und wird nicht nachträglich verändert.
+- Die abgenommene Runtime-Basis, der Systemprompt und die dokumentierten
+  Runtime-Werte bleiben unverändert.
+- Jedes Experiment startet vom jeweils ausdrücklich freigegebenen Referenzstand.
 - Pro Experiment eine klar formulierte Hypothese und möglichst nur eine
   veränderte Einflussgröße.
-- Vergleiche nur unter identischen Testbedingungen.
+- Vergleiche nur unter identischen Testbedingungen und dokumentierten
+  Referenzwerten (Median 2,511 s, p95 3,850 s, ca. 2,0 GB gemeinsam).
 - Keine stillen Änderungen an Runtime, Sampling, Ausgabelimit, Kontextmanagement
   oder Systemprompt.
 - Keine selbst entwickelten Sprach-Regexe, Zahlworttabellen oder
