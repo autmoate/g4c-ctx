@@ -1,10 +1,36 @@
-# g4c-ctx runtime base
+# g4c-ctx development: natural chat with local time analysis
 
-Minimaler lokaler Telegram-Chat mit Gemma 4 E2B IT und optionaler lokaler
-Spracherkennung über Parakeet. Kein Kalender, keine Timer, kein Duckling, keine
-SQLite-Fachlogik.
+Lokaler deutschsprachiger Telegram-Assistent auf Basis von Gemma 4 E2B IT,
+optionaler lokaler Spracherkennung über Parakeet und unabhängiger
+Duckling-Zeitanalyse. Der Branch ist ein Entwicklungsstand, kein
+produktionsreifer Erinnerungsdienst.
 
-## Runtime-Basis
+## Architektur
+
+```text
+Telegram
+  → Autorisierung und Adressierung
+  → Text oder Parakeet
+  → Gemma (natürlicher Dialog)        ─┐
+  → Duckling (Zeitangaben)             ├─ unabhängig
+  → Python-Zeitresolver (Validierung) ─┘
+  → Telegram-Antwort
+```
+
+Gemma erhält ausschließlich die ursprüngliche Nutzernachricht beziehungsweise
+das unveränderte Parakeet-Transkript und den bisherigen Gesprächskontext.
+Duckling erhält dieselbe ursprüngliche Eingabe, aber keine Modellantwort.
+Duckling-Ergebnisse werden nicht in den Gemma-Prompt übernommen.
+
+Es gibt keine Intent-Klassifikation, keine automatische Erinnerung, keine
+Speicherung und keine Zustellung. Jede generierte Antwort trägt den
+deterministischen Hinweis:
+
+```text
+🧪 Testbetrieb · keine Speicherung oder Zustellung
+```
+
+## Eingefrorene Runtime
 
 | Parameter | Wert |
 |---|---|
@@ -18,40 +44,76 @@ SQLite-Fachlogik.
 | Constrained Decoding | aus |
 | Response-Format | keines |
 | Tool-Calling | aus |
-| Engine | einmal geladen und wiederverwendet |
+| Sampling | unverändert (top_p=0,0, temperature=0,0 laut Metadaten) |
 | Konversation | native LiteRT-Konversation |
 | Systemprompt | ausschließlich `modules/prompts.py` |
 
-Es gibt keinen expliziten Sampler-Schalter. Die Modellmetadaten nennen
-top_p=0.0 und temperature=0.0. Diese Werte sind Teil des eingefrorenen
-Grundstands und werden in Experimenten nicht still verändert.
+Die Runtime, der Systemprompt, die Kontextverwaltung und Parakeet bleiben
+gegenüber `runtime-v1` unverändert.
 
-## Verhalten
+## Zeitauflösung
 
-Adressierte Text- und Sprachnachrichten laufen durch genau eine native
-LiteRT-Konversation. Gemma antwortet frei auf Deutsch; es gibt kein
-Ausgabeprotokoll, kein JSON-Schema, kein Tool-Calling und kein Constrained
-Decoding. Der Systemprompt steht ausschließlich in `modules/prompts.py`.
+- `modules/duckling.py` spricht den lokalen Duckling-Dienst an.
+- `modules/time_resolver.py` normalisiert strukturierte Duckling-Ergebnisse
+  deterministisch.
+- Relative Dauern werden über UTC und den ursprünglichen Telegram-Zeitpunkt
+  berechnet.
+- Sommerzeitlücken werden `invalid`, doppelte lokale Stunden `ambiguous`.
+- Fehlende Uhrzeiten, mehrere Zeitangaben und widersprüchliche Fragmente werden
+  nicht geraten.
+- Duckling-Fehler und Timeouts beeinträchtigen den natürlichen Chat nicht.
+- Duckling- und Parakeet-Hosts müssen Loopback-Adressen sein; der Start bricht
+  sonst mit einem Konfigurationsfehler ab.
 
-Der Gesprächsverlauf bleibt nur im RAM. Private und Gruppenkontexte sind
-getrennt. Bei vollem Kontext werden die ältesten vollständigen Gesprächszüge
-verworfen; `/reset` setzt nur die betreffende Sitzung zurück. Es gibt keine
-Summary und keine Persistenz von Gesprächen.
+Duckling ist ein separater lokaler Dienst. Das Repository enthält weder
+Modellgewichte noch Container-Images.
 
-## Referenzwerte
+## Telegram
 
-Synthetischer lokaler Lauf mit Gemma und Parakeet, 19 Chat-Turns und drei
-Sprachnachrichten. Die Werte sind Orientierung, keine Erfolgsgarantie:
+- Private Chats: nur Nutzer aus `TELEGRAM_ALLOWED_USER_IDS`.
+- Gruppen: erlaubter Nutzer **und** erlaubte Gruppen-ID.
+- Gruppen werden nur per eigener `@Mention` oder direkter Antwort auf den Bot
+  angesprochen.
+- Gruppenbefehle benötigen `@botname` oder eine direkte Antwort auf den Bot.
+- Unadressierte Gruppen-Voice wird vor jedem Download verworfen.
+- Unbekannte Nutzer, Gruppen, Bots, anonyme Absender und `sender_chat` werden
+  ohne Antwort ignoriert.
+- Private und Gruppenkontexte sind getrennt.
 
-| Messwert | Ergebnis |
-|---|---:|
-| Engine-Init | 2,157 s |
-| Erste Inferenz | 4,939 s |
-| Median | 2,511 s |
-| p95 | 3,850 s |
-| Parakeet | 0,951–1,133 s |
-| Gemeinsame RAM-Spitze | ca. 2,0 GB |
-| Swap-Zunahme | ca. 33 MB |
+Alle Berechtigungs- und Adressierungsprüfungen laufen vor Dateidownload,
+Parakeet, Duckling, Gemma, Kontextänderung, Platzhalter und Debugausgabe.
+
+## Sprache
+
+Parakeet läuft lokal über den bestehenden Worker und wird wiederverwendet.
+Transkripte werden unverändert an Gemma und Duckling übergeben. Temporäre Audios
+liegen nur im geschützten Cache und werden nach der Verarbeitung entfernt.
+Kein Cloud-STT.
+
+## Debugmodus
+
+`/debug` schaltet für den autorisierten Nutzer im jeweiligen Chat eine
+RAM-Diagnose ein oder aus. Standard: aus. In Gruppen ist der Zustand an den
+Nutzer gebunden.
+
+Angezeigt werden:
+
+- erkanntes Zeitfragment,
+- Resolver-Status,
+- aufgelöster lokaler Zeitpunkt,
+- Gemma-Latenz,
+- Duckling-Latenz,
+- bei Sprache zusätzlich Parakeet-Transkript und STT-Latenz.
+
+Keine Telegram-IDs, Tokens, Pfade oder Konfigurationsgeheimnisse. Die Diagnose
+wird nicht persistiert und verändert die fachliche Verarbeitung nicht.
+
+## Befehle
+
+- `/start`, `/help`: Bedienhilfe
+- `/status`: Kontextbudget und Nachrichtenzahl
+- `/reset`: neues Gespräch für diese Sitzung
+- `/debug`: Zeitdiagnose für Nutzer und Chat ein/aus
 
 ## Start
 
@@ -69,29 +131,20 @@ systemctl status g4c-ctx-chat.service
 ```
 
 Die Vorlage steht in `deploy/systemd/g4c-ctx-chat.service.example`; sie besitzt
-keinen `[Install]`-Abschnitt und `Restart=no`. Die Token- und Allowlist-Werte
-kommen aus der externen Environment-Datei; die Anwendung liest selbst keine
-`.env`. Parakeet wird lokal und vorgeladen betrieben. Der Dienst wird nicht
-automatisch gestartet.
+keinen `[Install]`-Abschnitt und `Restart=no`. Token und Allowlists kommen aus
+einer externen Environment-Datei. Die Anwendung liest selbst keine `.env`.
+Duckling muss lokal erreichbar sein.
 
-## Befehle
+## Konfiguration
 
-- `/start`, `/help`: kurze Bedienhilfe
-- `/status`: Kontextbudget und Nachrichtenzahl
-- `/reset`: neues Gespräch für diese Sitzung
-
-Nur erlaubte Nutzer können den Bot ansprechen. Gruppen benötigen zusätzlich
-eine freigegebene Gruppen-ID; leere Gruppenliste sperrt alle Gruppen. In
-Gruppen wird der Bot per Erwähnung, Antwort oder Befehl angesprochen.
-
-## Variablen
+Nur generische Platzhalter verwenden; keine Secrets in Dateien im Repository.
 
 | Variable | Bedeutung |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Bot-Token |
 | `TELEGRAM_ALLOWED_USER_IDS` | erlaubte numerische Nutzer-IDs, Komma-getrennt |
 | `TELEGRAM_ALLOWED_GROUP_IDS` | erlaubte negative Gruppen-IDs, leer = alle Gruppen gesperrt |
-| `GEMMA_MODEL_PATH` | Pfad zum lokalen Modell |
+| `GEMMA_MODEL_PATH` | lokales Gemma-Modell |
 | `STATE_DIR` | Basisverzeichnis für den Parakeet-Cache |
 | `CONTEXT_TOKENS` | Kontextbudget, Standard `4096` |
 | `OUTPUT_TOKENS` | Ausgabelimit, Standard `320` |
@@ -101,8 +154,32 @@ Gruppen wird der Bot per Erwähnung, Antwort oder Befehl angesprochen.
 | `PARAKEET_MODEL_PATH` | lokales Parakeet-Modell |
 | `PARAKEET_WORKER` | Pfad zu `scripts/parakeet_worker.py` |
 | `PARAKEET_CACHE` | Cache unter `STATE_DIR` |
+| `PARAKEET_HOST` | Loopback-Host, Standard `127.0.0.1` |
 | `PARAKEET_PORT` | lokaler Worker-Port, Standard `8093` |
 | `PARAKEET_START_TIMEOUT` | Startzeitlimit, Standard `60` |
 | `PARAKEET_TIMEOUT` | Transkriptionslimit, Standard `120` |
 | `PARAKEET_MAX_BYTES` | maximale Audiodatei |
 | `PARAKEET_MAX_SECONDS` | maximale Audiodauer |
+| `DUCKLING_HOST` | Loopback-Host, Standard `127.0.0.1` |
+| `DUCKLING_PORT` | lokaler Duckling-Port, Standard `18739` |
+| `DUCKLING_TIMEOUT` | Zeitlimit je Anfrage, Standard `3.0` |
+
+## Bekannte Grenzen
+
+- Keine Intent-Erkennung und keine Erinnerungsaktion.
+- Keine Persistenz, kein Scheduler, keine Zustellung.
+- Duckling bleibt ein externer lokaler Dienst; bei Ausfall antwortet Gemma
+  weiter, die Zeitdiagnose zeigt den Fehler.
+- Fragmentierte Datumsangaben können `ambiguous` bleiben.
+- Bekannte Duckling-Grenzen wie „12 Uhr ein“ werden nicht durch eigene
+  Sprachregexe korrigiert.
+- Bei vollem Kontext werden älteste vollständige Gesprächszüge verworfen.
+- Telegram-Zustellung bleibt at-least-once; in diesem Stand gibt es keine
+  fachliche Zustellung.
+
+## Tests
+
+Die Offline-Tests verwenden temporäre Daten und keine echten Telegram-Nachrichten.
+Sie decken Konfiguration, Runtime-Kontext, Zugriffskontrolle, Adressierung,
+Voice-Pfad, Debugmodus, Originalzeit, Duckling-Fehler/Timeout, Zeitresolver,
+Sommerzeit, Fragmente und fehlende Zeitangaben ab.
