@@ -25,17 +25,20 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.allowed_group_ids, frozenset())
         self.assertEqual(cfg.context_tokens, 4096)
         self.assertEqual(cfg.output_tokens, 320)
+        self.assertEqual(cfg.parakeet_host, "127.0.0.1")
+        self.assertEqual(cfg.duckling_host, "127.0.0.1")
+        self.assertEqual(cfg.duckling_port, 18739)
+        self.assertEqual(cfg.duckling_timeout, 3.0)
 
     def test_parakeet_requires_files_when_enabled(self):
         worker = Path(self.tmp.name) / "worker.py"
         worker.write_text("", encoding="utf-8")
         parakeet_model = Path(self.tmp.name) / "parakeet.litertlm"
         parakeet_model.write_text("", encoding="utf-8")
-        python = Path("/usr/bin/python3")
         env = dict(
             self.base,
             PARAKEET_ENABLED="1",
-            PARAKEET_VENV_PYTHON=str(python),
+            PARAKEET_VENV_PYTHON="/usr/bin/python3",
             PARAKEET_WORKER=str(worker),
             PARAKEET_MODEL_PATH=str(parakeet_model),
             STATE_DIR=self.tmp.name,
@@ -79,6 +82,36 @@ class ConfigTests(unittest.TestCase):
         cfg = load_config(env)
         self.assertEqual(cfg.allowed_user_ids, frozenset({7}))
         self.assertEqual(cfg.allowed_group_ids, frozenset({-1009}))
+
+    def test_duckling_overrides(self):
+        env = dict(
+            self.base,
+            DUCKLING_HOST="127.0.0.2",
+            DUCKLING_PORT="19000",
+            DUCKLING_TIMEOUT="0.5",
+        )
+        cfg = load_config(env)
+        self.assertEqual(cfg.duckling_host, "127.0.0.2")
+        self.assertEqual(cfg.duckling_port, 19000)
+        self.assertEqual(cfg.duckling_timeout, 0.5)
+
+    def test_loopback_names_are_accepted(self):
+        for host in ("127.0.0.1", "::1", "localhost"):
+            cfg = load_config(dict(self.base, DUCKLING_HOST=host, PARAKEET_HOST=host))
+            self.assertEqual(cfg.duckling_host, host)
+            self.assertEqual(cfg.parakeet_host, host)
+
+    def test_non_loopback_duckling_is_rejected(self):
+        with self.assertRaises(ConfigError):
+            load_config(dict(self.base, DUCKLING_HOST="203.0.113.10"))
+
+    def test_non_loopback_parakeet_is_rejected(self):
+        with self.assertRaises(ConfigError):
+            load_config(dict(self.base, PARAKEET_HOST="198.51.100.10"))
+
+    def test_invalid_timeout_is_rejected(self):
+        with self.assertRaises(ConfigError):
+            load_config(dict(self.base, DUCKLING_TIMEOUT="0"))
 
     def test_missing_token_fails_closed(self):
         env = dict(self.base)

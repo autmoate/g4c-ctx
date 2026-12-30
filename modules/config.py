@@ -1,6 +1,7 @@
 """Process configuration without automatic .env discovery."""
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +54,29 @@ def _positive_int(raw: str, label: str, default: int, minimum: int = 256) -> int
     return value
 
 
+def _positive_float(raw: str, label: str, default: float) -> float:
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{label} muss eine Zahl sein.") from exc
+    if value <= 0:
+        raise ConfigError(f"{label} ist zu klein.")
+    return value
+
+
+def _loopback_host(raw: str, label: str, default: str) -> str:
+    host = raw or default
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = host.lower() == "localhost"
+    if not is_loopback:
+        raise ConfigError(f"{label} muss eine Loopback-Adresse sein.")
+    return host
+
+
 @dataclass(frozen=True)
 class Config:
     telegram_token: str
@@ -74,6 +98,9 @@ class Config:
     parakeet_timeout: int
     parakeet_max_bytes: int
     parakeet_max_seconds: int
+    duckling_host: str
+    duckling_port: int
+    duckling_timeout: float
 
 
 def load_config(environ: dict[str, str] | None = None) -> Config:
@@ -133,6 +160,12 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
             raise ConfigError("PARAKEET_WORKER fehlt oder ist nicht lesbar.")
         if not parakeet_model.is_file():
             raise ConfigError("PARAKEET_MODEL_PATH fehlt oder ist nicht lesbar.")
+    parakeet_host = _loopback_host(
+        _value(env, "PARAKEET_HOST"), "PARAKEET_HOST", "127.0.0.1"
+    )
+    duckling_host = _loopback_host(
+        _value(env, "DUCKLING_HOST"), "DUCKLING_HOST", "127.0.0.1"
+    )
     return Config(
         telegram_token=token,
         allowed_user_ids=users,
@@ -147,7 +180,7 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         parakeet_worker=parakeet_worker,
         parakeet_model=parakeet_model,
         parakeet_cache=parakeet_cache,
-        parakeet_host=_value(env, "PARAKEET_HOST", default="127.0.0.1"),
+        parakeet_host=parakeet_host,
         parakeet_port=_positive_int(
             _value(env, "PARAKEET_PORT"), "PARAKEET_PORT", 8093, 1
         ),
@@ -162,5 +195,12 @@ def load_config(environ: dict[str, str] | None = None) -> Config:
         ),
         parakeet_max_seconds=_positive_int(
             _value(env, "PARAKEET_MAX_SECONDS"), "PARAKEET_MAX_SECONDS", 120, 1
+        ),
+        duckling_host=duckling_host,
+        duckling_port=_positive_int(
+            _value(env, "DUCKLING_PORT"), "DUCKLING_PORT", 18739, 1
+        ),
+        duckling_timeout=_positive_float(
+            _value(env, "DUCKLING_TIMEOUT"), "DUCKLING_TIMEOUT", 3.0
         ),
     )
