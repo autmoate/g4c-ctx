@@ -7,6 +7,7 @@ import sys
 
 from modules.config import Config, ConfigError, load_config
 from modules.context import ChatManager
+from modules.duckling import DucklingClient
 from modules.gemma import GemmaEngine
 from modules.prompts import SYSTEM_PROMPT
 from modules.stt import SttManager
@@ -65,6 +66,11 @@ def main(argv: list[str] | None = None) -> int:
         context_tokens=config.context_tokens,
         output_tokens=config.output_tokens,
     )
+    duckling = DucklingClient(
+        host=config.duckling_host,
+        port=config.duckling_port,
+        timeout=config.duckling_timeout,
+    )
     stt = _make_stt(config)
     try:
         if stt is not None and config.parakeet_preload:
@@ -75,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
                 logging.getLogger("g4c_ctx").error(
                     "Parakeet-Preload fehlgeschlagen: %s", type(exc).__name__
                 )
-        run_bot(config, manager, stt)
+        run_bot(config, manager, stt, duckling)
     except Exception as exc:
         logging.getLogger("g4c_ctx").error("Bot beendet: %s", type(exc).__name__)
         return 1

@@ -72,7 +72,9 @@ class AccessTests(unittest.TestCase):
         self.assertTrue(_is_addressed(update(), 5, "helper"))
         self.assertFalse(_is_addressed(update("Hallo", kind="group", cid=-1001), 5, "helper"))
         self.assertTrue(_is_addressed(update("@helper was steht an?", kind="group", cid=-1001), 5, "helper"))
-        self.assertTrue(_is_addressed(update("/status", kind="group", cid=-1001), 5, "helper"))
+        self.assertFalse(_is_addressed(update("/status", kind="group", cid=-1001), 5, "helper"))
+        self.assertTrue(_is_addressed(update("/status@helper", kind="group", cid=-1001), 5, "helper"))
+        self.assertFalse(_is_addressed(update("/status@other", kind="group", cid=-1001), 5, "helper"))
         reply = SimpleNamespace(from_user=SimpleNamespace(id=5))
         self.assertTrue(_is_addressed(update(kind="group", cid=-1001, reply_to=reply), 5, "helper"))
 
