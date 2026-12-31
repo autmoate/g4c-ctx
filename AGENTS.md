@@ -1,8 +1,9 @@
-# AGENTS.md — g4c-ctx development
+# AGENTS.md — g4c-ctx
 
 Lokaler deutschsprachiger Telegram-Chat mit Gemma 4 E2B IT, optionaler lokaler
-Spracherkennung über Parakeet und unabhängiger Duckling-Zeitanalyse.
-Produktsprache Deutsch; Code und IDs englisch.
+Spracherkennung über Parakeet, unabhängiger Duckling-Zeitanalyse, SQLite und
+einem Scheduler im selben Bot-Prozess. Produktsprache Deutsch; Code und IDs
+englisch.
 
 ## Harte Regeln
 
@@ -23,10 +24,10 @@ Produktsprache Deutsch; Code und IDs englisch.
 
 ## Architektur
 
-- `app.py` lädt Konfiguration, initialisiert Engine, Kontextmanager, Duckling
-  und Parakeet einmalig und startet `modules/telegram_bot.py`.
+- `app.py` initialisiert Engine, Kontextmanager, Duckling, SQLite, Entwürfe und
+  Parakeet einmalig und startet `modules/telegram_bot.py`.
 - `modules/prompts.py` enthält den einzigen Systemprompt. Keine zusätzlichen
-  fachlichen Instruktionen, Datumsinformationen oder Ausgabevorgaben.
+  verdeckten Prompts, Ausgabeprotokolle oder fachlichen Instruktionen.
 - `modules/context.py` verwaltet native LiteRT-Konversationen im RAM, getrennt
   nach privatem Nutzer und Gruppe. Bei Überlauf werden älteste vollständige
   Gesprächszüge entfernt.
@@ -36,28 +37,36 @@ Produktsprache Deutsch; Code und IDs englisch.
 - `modules/duckling.py` ist ein lokaler HTTP-Client ohne Redirects und ohne
   Proxy. `modules/time_resolver.py` normalisiert Duckling-Rohdaten
   deterministisch. Beide sind unabhängig vom Gemma-Kontext.
+- `modules/reminder_store.py` ist die einzige SQLite-Persistenz für bestätigte
+  Erinnerungen. `modules/reminders.py` enthält kurzlebige Entwürfe, Callback-
+  Daten, Formatierung und den asynchronen Scheduler.
 - `modules/telegram_bot.py` enthält Transport, Berechtigungen, Adressierung,
-  Befehle und den gemeinsamen Text-/Sprachpfad. Keine Modellaufrufe für
-  administrative Befehle.
-- `modules/diagnostics.py` enthält ausschließlich Testhinweis und kompakte
-  Zeitdiagnose. Keine Klassifikation.
+  Befehle, Callback-Prüfung und den gemeinsamen Text-/Sprachpfad. Keine
+  Modellaufrufe für administrative Befehle oder Buttoninteraktionen.
+- `modules/diagnostics.py` enthält ausschließlich die kompakte Zeitdiagnose.
+- `modules/local_http.py` baut lokale HTTP-Opener ohne Proxy und Redirects.
 - `modules/stt.py` und `scripts/parakeet_worker.py` liefern unveränderte lokale
   Transkripte. Kein Cloud-STT.
-- Es gibt keine Intent-Klassifikation, keine Persistenz, keinen Scheduler, keine
-  automatische Erinnerung und keine Zustellung.
+- Es gibt keine Intent-Klassifikation, keinen MiniLM, kein ONNX, keine
+  Kalenderfunktion, keine Wiederholungen und keine automatische Schreibaktion.
 
-## Entwicklung
+## Erinnerungen
 
-- `main` und `runtime-v1` sind der stabile Referenzstand. Der
-  Entwicklungsbranch ändert sie nicht.
-- Jedes Experiment startet vom ausdrücklich freigegebenen Referenzstand.
-- Die abgenommene Runtime-Basis, der Systemprompt und die dokumentierten
-  Runtime-Werte bleiben unverändert.
-- Keine stillen Änderungen an Runtime, Sampling, Ausgabelimit, Kontextmanagement
-  oder Systemprompt.
-- Keine selbst entwickelten Sprach-Regexe, Zahlworttabellen oder
-  Einzelfallheuristiken.
-- KISS und geringer Wartungsaufwand. Keine zusätzlichen Features ohne Auftrag.
+- Eine Schaltfläche ist nur bei eindeutigem, zukünftigem `resolved`-Zeitpunkt
+  mit Zeitfragment erlaubt.
+- Der gespeicherte Text ist die ursprüngliche Nutzereingabe beziehungsweise das
+  unveränderte Transkript. Keine Modelltitel, keine semantische Umformulierung.
+- Keine Datenbankänderung vor ausdrücklicher Bestätigung.
+- Entwürfe sind an Chat, Nutzer, ursprüngliche Nachricht und Botnachricht
+  gebunden, höchstens zehn Minuten gültig und nur im RAM.
+- Callback-Daten enthalten nur Aktionskennung und undurchsichtige Referenz.
+- Bestätigungen sind einmalig; `draft_token` ist in SQLite eindeutig.
+- Entwürfe und bestätigte Erinnerungen sind getrennt. `/reset` löscht keine
+  bestätigten Erinnerungen.
+- Der Scheduler läuft im selben Bot-Prozess. Kein Cronjob, kein zweiter Poller,
+  kein weiterer Daemon.
+- Zustellungen prüfen die aktuellen Allowlisten erneut.
+- At-least-once zwischen Telegram-Versand und `sent_at` ist dokumentiert.
 
 ## Sicherheit / Verhalten
 
@@ -67,8 +76,23 @@ Produktsprache Deutsch; Code und IDs englisch.
   leere Gruppenliste sperrt alle Gruppen.
 - Gruppenbefehle benötigen `@botname` oder eine direkte Antwort auf den Bot.
   Unadressierte Gruppen-Voice wird vor jedem Download verworfen.
+- Jeder Callback prüft tatsächlichen Absender, Chat, Gruppe, Ersteller,
+  Botnachricht, Entwurfsstatus und Ablauf.
 - Keine Nachrichteninhalte, IDs oder Token-URLs loggen. Gruppenantworten sind
   öffentlich sichtbar; niemals private Chat-Inhalte in Gruppen ausgeben.
 - Telegram wird per Polling genutzt; kein Webhook. Sprache bleibt lokal.
 - Pro Bot-Token darf nur ein Polling-Prozess laufen. Der Dienst wird manuell
   gestartet und nicht aktiviert.
+
+## Entwicklung
+
+- `main` und `runtime-v1` sind der stabile Referenzstand. Der
+  Entwicklungsbranch ändert sie nicht.
+- Jedes Experiment startet vom ausdrücklich freigegebenen Referenzstand.
+- Die abgenommene Runtime-Basis und der Systemprompt werden nicht still
+  verändert.
+- Keine stillen Änderungen an Sampling, Ausgabelimit, Kontextmanagement oder
+  Modell.
+- Keine selbst entwickelten Sprach-Regexe, Zahlworttabellen oder
+  Einzelfallheuristiken.
+- KISS und geringer Wartungsaufwand. Keine zusätzlichen Features ohne Auftrag.

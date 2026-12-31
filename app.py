@@ -10,6 +10,8 @@ from modules.context import ChatManager
 from modules.duckling import DucklingClient
 from modules.gemma import GemmaEngine
 from modules.prompts import SYSTEM_PROMPT
+from modules.reminder_store import ReminderStore
+from modules.reminders import ReminderDrafts
 from modules.stt import SttManager
 from modules.telegram_bot import run_bot
 
@@ -71,6 +73,17 @@ def main(argv: list[str] | None = None) -> int:
         port=config.duckling_port,
         timeout=config.duckling_timeout,
     )
+    try:
+        store = ReminderStore(config.state_dir / "reminders.sqlite3")
+    except Exception as exc:
+        logging.getLogger("g4c_ctx").error(
+            "Erinnerungsdatenbank konnte nicht geöffnet werden: %s",
+            type(exc).__name__,
+        )
+        manager.close()
+        engine.close()
+        return 1
+    drafts = ReminderDrafts()
     stt = _make_stt(config)
     try:
         if stt is not None and config.parakeet_preload:
@@ -81,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
                 logging.getLogger("g4c_ctx").error(
                     "Parakeet-Preload fehlgeschlagen: %s", type(exc).__name__
                 )
-        run_bot(config, manager, stt, duckling)
+        run_bot(config, manager, stt, duckling, store, drafts)
     except Exception as exc:
         logging.getLogger("g4c_ctx").error("Bot beendet: %s", type(exc).__name__)
         return 1
@@ -89,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         manager.close()
         if stt is not None:
             stt.close()
+        store.close()
         engine.close()
     return 0
 

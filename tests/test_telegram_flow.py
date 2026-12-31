@@ -1,28 +1,44 @@
 import asyncio
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from modules.context import ContextLimitError, TurnResult
-from modules.diagnostics import TEST_NOTICE
 from modules.duckling import TimeAnalysis
-from modules.telegram_bot import _DEBUG_USERS, _on_update
+from modules.reminder_store import ReminderStore
+from modules.reminders import (
+    ReminderDrafts,
+    callback_cancel,
+    callback_confirm,
+    callback_create,
+    parse_callback,
+    preview_text,
+)
+from modules.telegram_bot import _DEBUG_USERS, _on_callback, _on_update
 from modules.time_resolver import TimeResult
 
 ZONE = ZoneInfo("Europe/Berlin")
-MESSAGE_DATE = datetime(2026, 12, 28, 14, 17, tzinfo=ZONE)
+MESSAGE_DATE = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
 
 
-class FakeStatus:
-    def __init__(self, text):
+class FakeSent:
+    next_id = 1000
+
+    def __init__(self, text, chat, markup=None):
+        FakeSent.next_id += 1
+        self.message_id = FakeSent.next_id
         self.text = text
+        self.chat = chat
+        self.markup = markup
         self.edits = []
 
-    async def edit_text(self, text):
+    async def edit_text(self, text, reply_markup=None):
         self.text = text
+        self.markup = reply_markup
         self.edits.append(text)
+        return self
 
     async def delete(self):
         return None
@@ -38,7 +54,6 @@ class FakeChat:
 
 
 class FakeMessage:
-    message_id = 99
     sender_chat = None
     document = None
     voice = None
@@ -46,16 +61,18 @@ class FakeMessage:
     text = ""
     date = MESSAGE_DATE
 
-    def __init__(self, chat, date=MESSAGE_DATE):
+    def __init__(self, chat, date=MESSAGE_DATE, message_id=100):
         self.chat = chat
         self.date = date
+        self.message_id = message_id
+        self.message_thread_id = None
         self.reply_to_message = None
         self.replies = []
 
-    async def reply_text(self, text):
-        status = FakeStatus(text)
-        self.replies.append((text, status))
-        return status
+    async def reply_text(self, text, reply_markup=None):
+        sent = FakeSent(text, self.chat, reply_markup)
+        self.replies.append((text, sent))
+        return sent
 
 
 class FakeUser:
@@ -85,15 +102,18 @@ class FakeUpdate:
         document=None,
         is_bot=False,
         sender_chat=None,
+        message_id=100,
+        thread_id=None,
     ):
         self.effective_chat = FakeChat(cid, kind)
         self.effective_user = FakeUser(uid, is_bot=is_bot)
-        self.effective_message = FakeMessage(self.effective_chat, date)
+        self.effective_message = FakeMessage(self.effective_chat, date, message_id)
         self.effective_message.text = text
         self.effective_message.voice = voice
         self.effective_message.document = document
         self.effective_message.reply_to_message = reply_to
         self.effective_message.sender_chat = sender_chat
+        self.effective_message.message_thread_id = thread_id
 
 
 class FakeManager:
@@ -175,6 +195,18 @@ class FakeDuckling:
         return TimeAnalysis(self.result, 0.007)
 
 
+class FakeStore:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.added = []
+
+    def add(self, draft, now=None):
+        self.added.append(draft.token)
+        if self.fail:
+            raise RuntimeError("db failed")
+        return 1
+
+
 def config():
     return SimpleNamespace(
         allowed_user_ids=frozenset({1, 2}),
@@ -185,17 +217,33 @@ def config():
     )
 
 
-def resolved_time():
+def future_time(minutes=5):
+    due = datetime.now(timezone.utc) + timedelta(minutes=minutes)
     return TimeResult(
         "resolved",
-        due_utc=datetime(2026, 12, 28, 13, 32, tzinfo=ZoneInfo("UTC")),
-        local=datetime(2026, 12, 28, 14, 32, tzinfo=ZONE),
+        due_utc=due,
+        local=due.astimezone(ZONE),
+        reason="test",
+        candidates=[{"body": f"in {minutes} Minuten", "dim": "time"}],
+    )
+
+
+def resolved_time():
+    due = datetime(2026, 12, 31, 14, 32, tzinfo=ZONE).astimezone(timezone.utc)
+    return TimeResult(
+        "resolved",
+        due_utc=due,
+        local=due.astimezone(ZONE),
         reason="Dauer ab Nachrichtenzeit",
         candidates=[{"body": "in 15 Minuten"}],
     )
 
 
-async def run(update, manager, *, stt=None, duckling=None):
+def missing_time(status="missing"):
+    return TimeResult(status, reason="keine Zeitangabe")
+
+
+async def run(update, manager, *, stt=None, duckling=None, drafts=None, store=None):
     await _on_update(
         update,
         FakeContext(),
@@ -203,41 +251,143 @@ async def run(update, manager, *, stt=None, duckling=None):
         manager,
         stt,
         duckling or FakeDuckling(),
+        drafts or ReminderDrafts(),
     )
 
 
 def delivered_text(update):
     parts = []
-    for text, status in update.effective_message.replies:
+    for text, sent in update.effective_message.replies:
         if text == "Einen Moment…":
-            parts.append(status.text)
+            parts.append(sent.text)
         else:
             parts.append(text)
     return "\n".join(parts)
 
 
+class FakeQuery:
+    def __init__(self, message, user, data, edit_fails=False):
+        self.message = message
+        self.from_user = user
+        self.data = data
+        self.edit_fails = edit_fails
+        self.answers = 0
+        self.edits = []
+
+    async def answer(self):
+        self.answers += 1
+
+    async def edit_message_text(self, text, reply_markup=None):
+        if self.edit_fails:
+            raise RuntimeError("edit failed")
+        self.edits.append((text, reply_markup))
+        self.message.text = text
+        self.message.markup = reply_markup
+
+
+class FakeCallbackUpdate:
+    def __init__(self, query, chat, user):
+        self.callback_query = query
+        self.effective_chat = chat
+        self.effective_user = user
+        self.effective_message = query.message
+
+
+async def run_callback(update, store, drafts):
+    await _on_callback(update, FakeContext(), config(), store, drafts)
+
+
 class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _DEBUG_USERS.clear()
+        self.tmp = None
+        self.store = None
 
-    async def test_fast_text_has_no_placeholder_and_has_test_notice(self):
+    async def asyncTearDown(self):
+        if self.store is not None:
+            self.store.close()
+        if self.tmp is not None:
+            self.tmp.cleanup()
+
+    def make_store(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ReminderStore(Path(self.tmp.name) / "reminders.sqlite3")
+        return self.store
+
+    def make_draft(self, drafts, update, *, due=None, previewed=False):
+        due = due or future_time().due_utc
+        item = drafts.create(
+            chat_id=update.effective_chat.id,
+            user_id=update.effective_user.id,
+            message_thread_id=update.effective_message.message_thread_id,
+            source_message_id=update.effective_message.message_id,
+            text="Kannst du mich in 5min an Bett machen erinnern?",
+            due_utc=due,
+            now=datetime.now(timezone.utc),
+        )
+        drafts.attach_offer(item.token, 777)
+        if previewed:
+            drafts.mark_previewed(item.token)
+        return item
+
+    async def test_fast_text_has_no_placeholder_and_no_test_notice(self):
         update = FakeUpdate("Hallo!")
         manager = FakeManager(TurnResult("Hallo! Wie kann ich helfen?", False, 3, False))
         duckling = FakeDuckling()
         await run(update, manager, duckling=duckling)
         self.assertEqual(len(update.effective_message.replies), 1)
         self.assertIn("Hallo! Wie kann ich helfen?", delivered_text(update))
-        self.assertIn(TEST_NOTICE, delivered_text(update))
+        self.assertNotIn("Testbetrieb", delivered_text(update))
         self.assertEqual(len(manager.calls), 1)
         self.assertEqual(len(duckling.calls), 1)
 
-    async def test_time_analysis_does_not_create_preview_or_action(self):
+    async def test_time_offer_is_button_without_write(self):
         update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
-        await run(update, FakeManager(), duckling=FakeDuckling(resolved_time()))
-        text = delivered_text(update)
-        self.assertNotIn("Erinnerung erkannt", text)
-        self.assertNotIn("Nur Vorschau", text)
-        self.assertIn(TEST_NOTICE, text)
+        drafts = ReminderDrafts()
+        store = FakeStore()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts, store=store)
+        self.assertEqual(store.added, [])
+        self.assertEqual(drafts.count(), 1)
+        markup = update.effective_message.replies[0][1].markup
+        self.assertIsNotNone(markup)
+        callback_data = markup.inline_keyboard[0][0].callback_data
+        self.assertEqual(parse_callback(callback_data)[0], "create")
+
+    async def test_notification_with_time_gets_offer(self):
+        update = FakeUpdate("Mein Zug fährt morgen um 14 Uhr.")
+        drafts = ReminderDrafts()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        self.assertEqual(drafts.count(), 1)
+
+    async def test_duration_only_has_no_offer(self):
+        duration_only = TimeResult(
+            "resolved",
+            due_utc=datetime.now(timezone.utc) + timedelta(days=5),
+            local=(datetime.now(timezone.utc) + timedelta(days=5)).astimezone(ZONE),
+            candidates=[{"body": "fünf Tage", "dim": "duration"}],
+        )
+        update = FakeUpdate("Was haben wir für die nächsten fünf Tage besprochen?")
+        drafts = ReminderDrafts()
+        await run(update, FakeManager(), duckling=FakeDuckling(duration_only), drafts=drafts)
+        self.assertEqual(drafts.count(), 0)
+
+    async def test_missing_ambiguous_invalid_and_past_have_no_offer(self):
+        for status in ("missing", "ambiguous", "invalid", "incomplete"):
+            update = FakeUpdate("Kein klarer Zeitpunkt")
+            drafts = ReminderDrafts()
+            await run(update, FakeManager(), duckling=FakeDuckling(missing_time(status)), drafts=drafts)
+            self.assertEqual(drafts.count(), 0, status)
+        past = TimeResult(
+            "resolved",
+            due_utc=datetime.now(timezone.utc) - timedelta(minutes=1),
+            local=(datetime.now(timezone.utc) - timedelta(minutes=1)).astimezone(ZONE),
+        )
+        update = FakeUpdate("Vorbei")
+        drafts = ReminderDrafts()
+        await run(update, FakeManager(), duckling=FakeDuckling(past), drafts=drafts)
+        self.assertEqual(drafts.count(), 0)
 
     async def test_slow_text_uses_one_placeholder_and_edit(self):
         update = FakeUpdate("Hallo!")
@@ -254,7 +404,6 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         await run(update, manager)
         self.assertEqual(update.effective_message.replies[0][0], "Einen Moment…")
         self.assertIn("nicht antworten", update.effective_message.replies[0][1].text)
-        self.assertNotIn(TEST_NOTICE, delivered_text(update))
 
     async def test_context_limit_has_clear_error(self):
         update = FakeUpdate("Hallo!")
@@ -283,21 +432,19 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(duckling.calls, [])
             self.assertEqual(manager.status_calls, 1 if text == "/status" else 0)
         self.assertIn("Kontextbudget", delivered_text(update))
+        self.assertIn("bestätigte Erinnerungen", delivered_text(update))
 
-    async def test_debug_toggle_adds_time_analysis_only_when_enabled(self):
+    async def test_debug_toggle_adds_offer_reason_only_when_enabled(self):
         toggle = FakeUpdate("/debug")
-        manager = FakeManager()
-        await run(toggle, manager)
+        await run(toggle, FakeManager())
         self.assertIn("eingeschaltet", delivered_text(toggle))
 
         update = FakeUpdate("Erinnere mich in 15 Minuten.")
-        await run(update, FakeManager(), duckling=FakeDuckling(resolved_time()))
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()))
         text = delivered_text(update)
         self.assertIn("🧪 Analyse", text)
         self.assertIn("Zeit: resolved", text)
-        self.assertIn("Ziel: 28.12.2026 14:32", text)
-        self.assertIn("Duckling: in 15 Minuten", text)
-        self.assertNotIn("Entailment", text)
+        self.assertIn("Angebot: ja", text)
 
         off = FakeUpdate("/debug")
         await run(off, FakeManager())
@@ -317,7 +464,7 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_voice_debug_has_transcript_and_stt_latency(self):
         await run(FakeUpdate("/debug"), FakeManager())
         update = FakeUpdate(voice=FakeMedia())
-        await run(update, FakeManager(), stt=FakeStt(delay=0.02), duckling=FakeDuckling(resolved_time()))
+        await run(update, FakeManager(), stt=FakeStt(delay=0.02), duckling=FakeDuckling(future_time()))
         text = delivered_text(update)
         self.assertIn("Transkript", text)
         self.assertIn("STT:", text)
@@ -326,9 +473,7 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_duckling_does_not_break_chat(self):
         update = FakeUpdate("Erinnere mich morgen.")
         await run(update, FakeManager(), duckling=FakeDuckling(fail=True))
-        text = delivered_text(update)
-        self.assertIn("Hallo!", text)
-        self.assertIn(TEST_NOTICE, text)
+        self.assertIn("Hallo!", delivered_text(update))
 
     async def test_voice_uses_same_path_and_placeholder(self):
         media = FakeMedia()
@@ -336,13 +481,30 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         manager = FakeManager(TurnResult("Kaffee notiert", False, 3, False), delay=1.2)
         stt = FakeStt(delay=0.1)
         duckling = FakeDuckling()
-        await run(update, manager, stt=stt, duckling=duckling)
+        drafts = ReminderDrafts()
+        await run(update, manager, stt=stt, duckling=duckling, drafts=drafts)
         self.assertEqual(stt.calls[0], (b"test", ".ogg"))
         self.assertEqual(manager.calls[0][1], "Erinnere mich an den Kaffee.")
         self.assertEqual(duckling.calls[0][0], "Erinnere mich an den Kaffee.")
         self.assertEqual(update.effective_message.replies[0][0], "Einen Moment…")
         self.assertIn("Kaffee notiert", update.effective_message.replies[0][1].text)
-        self.assertIn(TEST_NOTICE, update.effective_message.replies[0][1].text)
+
+    async def test_voice_offer_uses_unchanged_transcript_as_text(self):
+        update = FakeUpdate(voice=FakeMedia(), message_id=66, thread_id=3)
+        drafts = ReminderDrafts()
+        transcript = "Kannst du mich in 5min an Bett machen erinnern?"
+        await run(
+            update,
+            FakeManager(),
+            stt=FakeStt(transcript=transcript),
+            duckling=FakeDuckling(future_time()),
+            drafts=drafts,
+        )
+        markup = update.effective_message.replies[0][1].markup
+        token = parse_callback(markup.inline_keyboard[0][0].callback_data)[1]
+        item = drafts.get(token)
+        self.assertEqual(item.text, transcript)
+        self.assertEqual(item.message_thread_id, 3)
 
     async def test_original_message_time_is_used_with_delays(self):
         update = FakeUpdate("Erinnere mich in 15 Minuten.", date=MESSAGE_DATE)
@@ -422,6 +584,173 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.status_calls, 1)
         self.assertIn("Kontextbudget", delivered_text(update))
 
+    async def test_group_offer_preview_and_confirm(self):
+        update = FakeUpdate(
+            "@helper Erinnere mich in 15 Minuten an den Kaffee.",
+            kind="group", cid=-1001, uid=1, thread_id=4,
+        )
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        markup = update.effective_message.replies[0][1].markup
+        create_data = markup.inline_keyboard[0][0].callback_data
+        sent = update.effective_message.replies[0][1]
+        query = FakeQuery(sent, update.effective_user, create_data)
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        preview = query.edits[-1][0]
+        self.assertIn("in dieser Gruppe", preview)
+        self.assertEqual(store.count_open(), 0)
+        confirm_data = query.edits[-1][1].inline_keyboard[0][0].callback_data
+        query.data = confirm_data
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(store.count_open(), 1)
+        self.assertIn("in der Gruppe", query.message.text)
+        self.assertEqual(store.due(datetime.now(timezone.utc) + timedelta(minutes=10))[0]["message_thread_id"], 4)
+
+    async def test_confirmation_writes_original_text_after_commit(self):
+        update = FakeUpdate("Kannst du mich in 5min an Bett machen erinnern?", message_id=55)
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        sent = update.effective_message.replies[0][1]
+        create_data = sent.markup.inline_keyboard[0][0].callback_data
+        query = FakeQuery(sent, update.effective_user, create_data)
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        confirm_data = query.edits[-1][1].inline_keyboard[0][0].callback_data
+        query.data = confirm_data
+        await run_callback(callback_update, store, drafts)
+        rows = store.due(datetime.now(timezone.utc) + timedelta(minutes=10))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["text"], "Kannst du mich in 5min an Bett machen erinnern?")
+        self.assertIn("Erinnerung gespeichert", query.message.text)
+        self.assertIsNone(query.message.markup)
+
+    async def test_offer_does_not_write_and_ja_does_not_confirm(self):
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        self.assertEqual(store.count_open(), 0)
+        ja = FakeUpdate("Ja!")
+        await run(ja, FakeManager(), drafts=drafts)
+        self.assertEqual(store.count_open(), 0)
+        self.assertEqual(drafts.count(), 1)
+
+    async def test_cancel_discards_without_database_change(self):
+        update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        sent = update.effective_message.replies[0][1]
+        create_data = sent.markup.inline_keyboard[0][0].callback_data
+        query = FakeQuery(sent, update.effective_user, create_data)
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        cancel_data = query.edits[-1][1].inline_keyboard[0][1].callback_data
+        query.data = cancel_data
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(store.count_open(), 0)
+        self.assertEqual(drafts.count(), 0)
+        self.assertIn("nichts gespeichert", query.message.text)
+        self.assertIsNone(query.message.markup)
+
+    async def test_foreign_group_member_cannot_click_confirm(self):
+        update = FakeUpdate(
+            "@helper Erinnere mich in 15 Minuten an den Kaffee.",
+            kind="group", cid=-1001, uid=1,
+        )
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        sent = update.effective_message.replies[0][1]
+        create_data = sent.markup.inline_keyboard[0][0].callback_data
+        query = FakeQuery(sent, FakeUser(uid=2), create_data)
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, FakeUser(uid=2))
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(query.edits, [])
+        self.assertEqual(store.count_open(), 0)
+        self.assertEqual(drafts.count(), 1)
+
+    async def test_expired_and_unknown_buttons_do_nothing(self):
+        update = FakeUpdate("Erinnere mich in 15 Minuten.")
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        item = drafts.create(
+            chat_id=1,
+            user_id=1,
+            message_thread_id=None,
+            source_message_id=1,
+            text="x",
+            due_utc=datetime.now(timezone.utc) + timedelta(minutes=5),
+            now=datetime.now(timezone.utc) - timedelta(minutes=20),
+        )
+        drafts.attach_offer(item.token, 777)
+        query = FakeQuery(FakeSent("alt", update.effective_chat), update.effective_user, callback_create(item.token))
+        query.message.message_id = 777
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(query.edits, [])
+        self.assertEqual(drafts.count(), 0)
+
+    async def test_unknown_button_after_restart_does_nothing(self):
+        update = FakeUpdate("Erinnere mich in 15 Minuten.")
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        query = FakeQuery(FakeSent("alt", update.effective_chat), update.effective_user, callback_create("unknown"))
+        query.message.message_id = 777
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(query.edits, [])
+
+    async def test_db_error_has_no_success_message(self):
+        update = FakeUpdate("Erinnere mich in 15 Minuten.")
+        drafts = ReminderDrafts()
+        item = self.make_draft(drafts, update, previewed=True)
+        query = FakeQuery(FakeSent("preview", update.effective_chat), update.effective_user, callback_confirm(item.token))
+        query.message.message_id = 777
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        store = FakeStore(fail=True)
+        await run_callback(callback_update, store, drafts)
+        self.assertIn("Speichern fehlgeschlagen", query.message.text)
+        self.assertIsNotNone(drafts.get(item.token))
+
+    async def test_edit_failure_after_commit_does_not_duplicate(self):
+        update = FakeUpdate("Erinnere mich in 15 Minuten.")
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        item = self.make_draft(drafts, update, previewed=True)
+        query = FakeQuery(FakeSent("preview", update.effective_chat), update.effective_user, callback_confirm(item.token), edit_fails=True)
+        query.message.message_id = 777
+        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
+        await run_callback(callback_update, store, drafts)
+        self.assertEqual(store.count_open(), 1)
+        self.assertEqual(drafts.count(), 0)
+
+    async def test_two_drafts_are_independent(self):
+        drafts = ReminderDrafts()
+        first = FakeUpdate("Erinnere mich in 15 Minuten.")
+        second = FakeUpdate("Erinnere mich in 20 Minuten.")
+        await run(first, FakeManager(), duckling=FakeDuckling(future_time(15)), drafts=drafts)
+        await run(second, FakeManager(), duckling=FakeDuckling(future_time(20)), drafts=drafts)
+        self.assertEqual(drafts.count(), 2)
+        one = first.effective_message.replies[0][1].markup.inline_keyboard[0][0].callback_data
+        two = second.effective_message.replies[0][1].markup.inline_keyboard[0][0].callback_data
+        self.assertNotEqual(one, two)
+
+    async def test_reset_keeps_confirmed_reminders_and_drops_open_drafts(self):
+        drafts = ReminderDrafts()
+        store = self.make_store()
+        update = FakeUpdate("Erinnere mich in 15 Minuten.")
+        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        item = self.make_draft(drafts, update)
+        store.add(item, now=datetime.now(timezone.utc))
+        reset = FakeUpdate("/reset")
+        await run(reset, FakeManager(), drafts=drafts, store=store)
+        self.assertEqual(store.count_open(), 1)
+        self.assertEqual(drafts.count(), 0)
+
     async def test_unknown_group_and_unknown_user_are_ignored(self):
         for update in (
             FakeUpdate("@helper Hallo", kind="group", cid=-1002),
@@ -455,7 +784,7 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_receives_only_original_input(self):
         update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
         manager = FakeManager()
-        duckling = FakeDuckling(resolved_time())
+        duckling = FakeDuckling(future_time())
         await run(update, manager, duckling=duckling)
         self.assertEqual(manager.calls[0][1], "Erinnere mich in 15 Minuten an den Kaffee.")
         self.assertEqual(duckling.calls[0][0], "Erinnere mich in 15 Minuten an den Kaffee.")

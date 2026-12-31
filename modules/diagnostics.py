@@ -1,4 +1,4 @@
-"""Deterministic test notice and compact time diagnostics."""
+"""Deterministic compact time diagnostics."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from modules.duckling import TimeAnalysis
 from modules.time_resolver import bodies
 
-TEST_NOTICE = "🧪 Testbetrieb · keine Speicherung oder Zustellung"
 SEPARATOR = "─────────────"
 
 
@@ -16,13 +15,7 @@ class DebugInfo:
     gemma_seconds: float | None
     stt_seconds: float | None = None
     transcript: str | None = None
-
-
-def with_test_notice(text: str) -> str:
-    clean = (text or "").rstrip()
-    if not clean:
-        return TEST_NOTICE
-    return f"{clean}\n\n{TEST_NOTICE}"
+    offer_reason: str | None = None
 
 
 def _seconds(value: float | None) -> str:
@@ -62,4 +55,6 @@ def debug_text(info: DebugInfo) -> str:
     if info.stt_seconds is not None or info.transcript is not None:
         lines.append(f"STT: {_seconds(info.stt_seconds)}")
         lines.append(f"Transkript: {info.transcript or '-'}")
+    if info.offer_reason is not None:
+        lines.append(f"Angebot: {info.offer_reason}")
     return f"{SEPARATOR}\n" + "\n".join(lines)
