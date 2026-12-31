@@ -32,6 +32,90 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(result.status, "resolved")
         self.assertEqual(result.due_utc.isoformat(), "2026-12-28T13:32:00+00:00")
 
+    def test_combined_absolute_and_duration_prefers_utc_duration(self):
+        reference = datetime(2026, 12, 28, 14, 17, 43, tzinfo=ZONE)
+        result = resolve(
+            [time_item("in zwei Stunden", "2026-12-28T16:17:00+01:00")],
+            [duration_item("zwei Stunden", 7200)],
+            reference,
+            ZONE,
+        )
+        self.assertEqual(result.status, "resolved")
+        self.assertEqual(result.local.strftime("%H:%M:%S"), "16:17:43")
+        self.assertEqual(result.due_utc.isoformat(), "2026-12-28T15:17:43+00:00")
+
+    def test_six_duration_references_are_second_accurate(self):
+        cases = [
+            (
+                datetime(2026, 12, 28, 14, 17, 43, tzinfo=ZONE),
+                "in 15 Minuten",
+                "2026-12-28T14:32:00+01:00",
+                "15 Minuten",
+                900,
+                "2026-12-28T13:32:43+00:00",
+            ),
+            (
+                datetime(2026, 12, 28, 14, 17, 43, tzinfo=ZONE),
+                "in zwei Stunden",
+                "2026-12-28T16:17:00+01:00",
+                "zwei Stunden",
+                7200,
+                "2026-12-28T15:17:43+00:00",
+            ),
+            (
+                datetime(2026, 12, 31, 23, 55, 21, tzinfo=ZONE),
+                "in zehn Minuten",
+                "2027-01-01T00:05:00+01:00",
+                "zehn Minuten",
+                600,
+                "2026-12-31T23:05:21+00:00",
+            ),
+            (
+                datetime(2027, 3, 28, 1, 50, 0, tzinfo=ZONE),
+                "in 20 Minuten",
+                "2027-03-28T03:10:00+02:00",
+                "20 Minuten",
+                1200,
+                "2027-03-28T01:10:00+00:00",
+            ),
+            (
+                datetime(2027, 10, 31, 2, 50, 0, tzinfo=ZONE),
+                "in 20 Minuten",
+                "2027-10-31T03:10:00+01:00",
+                "20 Minuten",
+                1200,
+                "2027-10-31T01:10:00+00:00",
+            ),
+            (
+                datetime(2027, 5, 10, 9, 30, 0, tzinfo=ZONE),
+                "in zwei Stunden",
+                "2027-05-10T11:30:00+02:00",
+                "zwei Stunden",
+                7200,
+                "2027-05-10T09:30:00+00:00",
+            ),
+        ]
+        for reference, time_body, absolute, duration_body, seconds, expected in cases:
+            with self.subTest(reference=reference.isoformat()):
+                result = resolve(
+                    [time_item(time_body, absolute)],
+                    [duration_item(duration_body, seconds)],
+                    reference,
+                    ZONE,
+                )
+                self.assertEqual(result.status, "resolved")
+                self.assertEqual(result.due_utc.isoformat(), expected)
+
+    def test_duration_not_embedded_in_time_does_not_override_absolute_time(self):
+        result = resolve(
+            [time_item("morgen um 10 Uhr", "2026-12-29T10:00:00+01:00", "hour")],
+            [duration_item("2 Stunden", 7200)],
+            BASE,
+            ZONE,
+        )
+        self.assertEqual(result.status, "resolved")
+        self.assertEqual(result.local.strftime("%Y-%m-%d %H:%M"), "2026-12-29 10:00")
+
     def test_bare_duration_without_anchor_is_ambiguous(self):
         result = resolve(
             [time_item("eine halbe Stunde", "2026-12-28T14:47:00+01:00", "second")],
@@ -83,6 +167,44 @@ class ResolverTests(unittest.TestCase):
         ]
         result = resolve([day, clock], [], BASE, ZONE)
         self.assertEqual(result.status, "ambiguous")
+
+    def test_interval_start_is_a_time_fragment(self):
+        raw = {
+            "body": "ab 20 Uhr",
+            "value": {
+                "type": "interval",
+                "from": {
+                    "grain": "hour",
+                    "value": "2026-12-31T20:00:00.000+01:00",
+                },
+            },
+        }
+        result = resolve([raw], [], BASE, ZONE)
+        self.assertEqual(result.status, "resolved")
+        self.assertEqual(result.local.strftime("%Y-%m-%d %H:%M"), "2026-12-31 20:00")
+
+    def test_interval_day_range_does_not_become_duration_deadline(self):
+        raw = {
+            "body": "nächsten fünf Tage",
+            "value": {
+                "type": "interval",
+                "from": {
+                    "grain": "day",
+                    "value": "2027-01-01T00:00:00.000+01:00",
+                },
+                "to": {
+                    "grain": "day",
+                    "value": "2027-01-06T00:00:00.000+01:00",
+                },
+            },
+        }
+        result = resolve(
+            [raw],
+            [duration_item("fünf Tage", 432000)],
+            BASE,
+            ZONE,
+        )
+        self.assertEqual(result.status, "incomplete")
 
     def test_dst_gap_is_invalid(self):
         result = resolve([time_item("02:30", "2027-03-28T02:30:00+02:00")], [], BASE, ZONE)

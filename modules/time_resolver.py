@@ -23,18 +23,28 @@ def _time_items(raw):
         body = item.get("body")
         if not isinstance(value, dict) or not isinstance(body, str):
             continue
-        if value.get("type") != "value":
+        value_type = value.get("type")
+        if value_type == "value":
+            source = value
+            when_raw = source.get("value")
+        elif value_type == "interval":
+            source = value.get("from")
+            if not isinstance(source, dict):
+                continue
+            when_raw = source.get("value")
+        else:
             continue
         try:
-            when = datetime.fromisoformat(value["value"])
-        except (KeyError, TypeError, ValueError):
+            when = datetime.fromisoformat(when_raw)
+        except (TypeError, ValueError):
             continue
         if when.tzinfo is None:
             continue
         items.append({
             "body": body,
             "dim": "time",
-            "grain": value.get("grain", ""),
+            "kind": value_type,
+            "grain": source.get("grain", ""),
             "value": when,
             "wall": when.replace(tzinfo=None),
             "raw": item,
@@ -94,13 +104,33 @@ def _alternative_dates(item) -> set:
     for alternative in alternatives or []:
         if not isinstance(alternative, dict):
             continue
+        source = alternative
+        if alternative.get("type") == "interval":
+            source = alternative.get("from")
+            if not isinstance(source, dict):
+                continue
         try:
-            when = datetime.fromisoformat(alternative.get("value"))
+            when = datetime.fromisoformat(source.get("value"))
         except (TypeError, ValueError):
             continue
         if when.tzinfo is not None:
             dates.add(when.date())
     return dates
+
+
+def _duration_match(time_item, durations) -> str | None:
+    if time_item.get("kind") != "value":
+        return None
+    body = time_item["body"].strip().casefold()
+    for duration in durations:
+        duration_body = duration["body"].strip().casefold()
+        if not duration_body:
+            continue
+        if duration_body == body:
+            return "same"
+        if duration_body in body:
+            return "embedded"
+    return None
 
 
 def _single_time(item, zone: tzinfo, base: datetime) -> TimeResult:
@@ -139,10 +169,26 @@ def resolve(raw_time, raw_duration, base: datetime, zone: tzinfo) -> TimeResult:
         return TimeResult("missing", reason="keine Zeitangabe")
     if len(times) == 1:
         item = times[0]
-        if durations and any(item["body"] == d["body"] for d in durations):
+        match = _duration_match(item, durations)
+        if match == "same":
             return TimeResult(
                 "ambiguous",
                 reason="Zeitangabe ohne eindeutigen Bezug",
+                candidates=[item["raw"], *[x["raw"] for x in durations]],
+            )
+        if match == "embedded" and len(durations) == 1:
+            due = base.astimezone(timezone.utc) + timedelta(seconds=durations[0]["seconds"])
+            return TimeResult(
+                "resolved",
+                due_utc=due,
+                local=due.astimezone(zone),
+                reason="Dauer ab Nachrichtenzeit",
+                candidates=[item["raw"], durations[0]["raw"]],
+            )
+        if len(durations) > 1:
+            return TimeResult(
+                "ambiguous",
+                reason="mehrere Dauern ohne eindeutigen Zeitpunkt",
                 candidates=[item["raw"], *[x["raw"] for x in durations]],
             )
         return _single_time(item, zone, base)

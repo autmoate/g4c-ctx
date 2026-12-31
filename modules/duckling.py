@@ -7,18 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
-
+from modules.local_http import build_local_opener
 from modules.time_resolver import TimeResult, resolve
 
 
 class DucklingError(RuntimeError):
     pass
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 @dataclass
@@ -33,7 +27,7 @@ class DucklingClient:
         self.host = host
         self.port = int(port)
         self.timeout = float(timeout)
-        self._client = build_opener(ProxyHandler({}), _NoRedirect())
+        self._client = build_local_opener()
 
     def parse(self, text: str, dimension: str, reference: datetime, zone: tzinfo):
         form = urlencode({

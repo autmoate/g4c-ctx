@@ -11,6 +11,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from modules.local_http import build_local_opener
+
 
 class SttError(RuntimeError):
     pass
@@ -42,6 +44,7 @@ class SttManager:
         self.ffmpeg = shutil.which("ffmpeg")
         self._process: subprocess.Popen | None = None
         self._lock = threading.RLock()
+        self._client = build_local_opener()
 
     @property
     def url(self) -> str:
@@ -49,7 +52,7 @@ class SttManager:
 
     def _health(self) -> bool:
         try:
-            with urllib.request.urlopen(self.url + "/health", timeout=1) as response:
+            with self._client.open(self.url + "/health", timeout=1) as response:
                 return response.status == 200
         except Exception:
             return False
@@ -155,7 +158,7 @@ class SttManager:
             headers={"Content-Type": "application/octet-stream"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self._client.open(request, timeout=self.timeout) as response:
                 payload = json.load(response)
         except Exception as exc:
             self._terminate_locked()
