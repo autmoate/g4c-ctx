@@ -20,6 +20,7 @@ class ContextLimitError(RuntimeError):
 class SessionKey:
     chat_id: int
     user_id: int | None
+    thread_id: int | None = None
 
     @property
     def kind(self) -> str:
@@ -68,7 +69,6 @@ class ChatManager:
             messages=messages or [],
             system_prompt=self.system_prompt,
             max_output_tokens=self.output_tokens,
-            constrained_json=False,
         )
 
     def _new_session(self) -> _Session:
@@ -111,16 +111,23 @@ class ChatManager:
                 return False
             history = history[2:] if len(history) >= 2 else []
 
-    def send(self, key: SessionKey, text: str) -> TurnResult:
+    def send(
+        self,
+        key: SessionKey,
+        text: str,
+        *,
+        speaker: str | None = None,
+    ) -> TurnResult:
+        model_text = f"{speaker}: {text}" if speaker and key.kind == "group" else text
         session = self._get(key)
         with session.lock:
             trimmed = False
-            if self._needed(session.conversation, text) > self.context_tokens:
+            if self._needed(session.conversation, model_text) > self.context_tokens:
                 trimmed = True
-                if not self._rebuild(session, text):
+                if not self._rebuild(session, model_text):
                     raise ContextLimitError("Nachricht überschreitet das Kontextlimit.")
-            generation = self.engine.send(session.conversation, text)
-            session.history.append({"role": "user", "content": text})
+            generation = self.engine.send(session.conversation, model_text)
+            session.history.append({"role": "user", "content": model_text})
             session.history.append({"role": "assistant", "content": generation.text})
             return TurnResult(
                 text=generation.text,

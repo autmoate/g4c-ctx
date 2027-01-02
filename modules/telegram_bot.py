@@ -24,32 +24,48 @@ from modules.diagnostics import DebugInfo, debug_text
 from modules.duckling import DucklingClient, TimeAnalysis
 from modules.reminder_store import ReminderStore
 from modules.reminders import (
+    MAX_TEXT as MAX_REMINDER_TEXT,
+    OVERVIEW_PAGE_SIZE,
     ReminderDrafts,
     ReminderScheduler,
     callback_cancel,
-    callback_confirm,
-    callback_create,
+    callback_delete,
+    callback_delete_cancel,
+    callback_delete_confirm,
+    callback_edit,
+    callback_list,
+    callback_save,
     cancel_text,
-    offer_label,
+    delete_preview_text,
+    deleted_text,
+    expired_text,
+    failed_text,
+    offer_text,
+    overview_text,
     parse_callback,
     preview_text,
     success_text,
 )
+from modules.speakers import SpeakerRegistry
 from modules.stt import SttError, SttManager
 from modules.time_resolver import TimeResult
 
 log = logging.getLogger("g4c_ctx.bot")
 
-COMMANDS = {"/start", "/help", "/reset", "/status", "/debug"}
-MAX_TEXT = 3500
+COMMANDS = {"/start", "/help", "/reset", "/status", "/debug", "/erinnerungen"}
+MAX_MESSAGE = 3500
 SLOW_STATUS_SECONDS = 1.0
 SLOW_STATUS_TEXT = "Einen Moment…"
 TIMEZONE = ZoneInfo("Europe/Berlin")
 HELP_TEXT = (
     "Ich bin dein persönlicher Assistent. Schreib mir einfach natürlich.\n\n"
-    "Nur ausdrücklich bestätigte Erinnerungen werden gespeichert.\n\n"
+    "Bei einem klaren zukünftigen Zeitpunkt zeigt die App eine Vorschau mit "
+    "«Noch nicht gespeichert». Erst ein Klick auf „🔔 Erinnern“ speichert.\n\n"
+    "Mit „✏️ Text ändern“ kannst du den Erinnerungstext als Antwort auf die "
+    "Botnachricht ersetzen.\n\n"
+    "/erinnerungen zeigt offene Erinnerungen und erlaubt das Löschen.\n"
     "/status zeigt das Kontextbudget.\n"
-    "/reset startet ein neues Gespräch.\n"
+    "/reset startet ein neues Gespräch; gespeicherte Erinnerungen bleiben.\n"
     "/debug schaltet die kompakte Zeitdiagnose ein oder aus."
 )
 STATUS_LABELS = {
@@ -109,6 +125,12 @@ def _strip_mention(text: str, username: str) -> str:
     return re.sub(pattern, "", text, flags=re.IGNORECASE).strip(" \t\n,;:")
 
 
+def _is_reply_to_bot(message, bot_id: int | None) -> bool:
+    reply = getattr(message, "reply_to_message", None)
+    sender = getattr(reply, "from_user", None) if reply is not None else None
+    return bool(sender is not None and sender.id == bot_id)
+
+
 def _is_addressed(update: Update, bot_id: int | None, username: str) -> bool:
     chat = update.effective_chat
     message = update.effective_message
@@ -117,8 +139,7 @@ def _is_addressed(update: Update, bot_id: int | None, username: str) -> bool:
     if chat.type == "private":
         return True
     text = message.text or ""
-    reply = message.reply_to_message
-    if reply and reply.from_user and reply.from_user.id == bot_id:
+    if _is_reply_to_bot(message, bot_id):
         return True
     if _mentioned(text, username):
         return True
@@ -129,6 +150,19 @@ def _is_addressed(update: Update, bot_id: int | None, username: str) -> bool:
     return False
 
 
+def _thread_id(chat, message) -> int | None:
+    if chat is None or message is None:
+        return None
+    if chat.type not in ("group", "supergroup"):
+        return None
+    if not getattr(chat, "is_forum", False):
+        return None
+    if not getattr(message, "is_topic_message", False):
+        return None
+    value = getattr(message, "message_thread_id", None)
+    return int(value) if value is not None else None
+
+
 def _key(update: Update) -> SessionKey:
     chat = update.effective_chat
     user = update.effective_user
@@ -136,7 +170,11 @@ def _key(update: Update) -> SessionKey:
         raise ValueError("Update ohne Chat oder Absender.")
     if chat.type == "private":
         return SessionKey(chat_id=user.id, user_id=user.id)
-    return SessionKey(chat_id=chat.id, user_id=None)
+    return SessionKey(
+        chat_id=chat.id,
+        user_id=None,
+        thread_id=_thread_id(chat, update.effective_message),
+    )
 
 
 def _debug_key(update: Update) -> tuple[int, int] | None:
@@ -161,7 +199,7 @@ def _message_time(message) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _split_text(text: str, limit: int = MAX_TEXT) -> list[str]:
+def _split_text(text: str, limit: int = MAX_MESSAGE) -> list[str]:
     clean = (text or "").strip()
     if not clean:
         return []
@@ -201,6 +239,64 @@ def _status_text(
         f"Kontextbudget inkl. Antwort: {used}/{limit} Token ({percent} %) · "
         f"Verlauf: {message_count} Nachrichten"
     )
+
+
+def _speaker(update: Update, speakers: SpeakerRegistry) -> str | None:
+    chat = update.effective_chat
+    user = update.effective_user
+    if chat is None or user is None or chat.type == "private":
+        return None
+    name = getattr(user, "full_name", None) or getattr(user, "username", "") or ""
+    return speakers.label(chat.id, user.id, name)
+
+
+def _short_label(text: str, limit: int = 30) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 1].rstrip() + "…"
+
+
+def _draft_markup(draft) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔔 Erinnern", callback_data=callback_save(draft.token)),
+            InlineKeyboardButton("✏️ Text ändern", callback_data=callback_edit(draft.token)),
+        ],
+        [InlineKeyboardButton("Verwerfen", callback_data=callback_cancel(draft.token))],
+    ])
+
+
+def _overview_markup(rows, page: int, pages: int, user_id: int):
+    keyboard = []
+    for row in rows:
+        if int(row["creator_id"]) != int(user_id):
+            continue
+        keyboard.append([
+            InlineKeyboardButton(
+                f"🗑 {_short_label(row['text'])}",
+                callback_data=callback_delete(int(row["id"])),
+            )
+        ])
+    navigation = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton("◀️ Zurück", callback_data=callback_list(page - 1))
+        )
+    if page + 1 < pages:
+        navigation.append(
+            InlineKeyboardButton("Weiter ▶️", callback_data=callback_list(page + 1))
+        )
+    if navigation:
+        keyboard.append(navigation)
+    return InlineKeyboardMarkup(keyboard) if keyboard else None
+
+
+async def _edit_callback_message(query, text: str, reply_markup=None) -> None:
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except Exception as exc:
+        log.error("Telegram-Edit fehlgeschlagen: %s", type(exc).__name__)
 
 
 async def _deliver_result(message, text: str, status=None, reply_markup=None):
@@ -261,10 +357,12 @@ async def _analyze(
     text: str,
     duckling: DucklingClient,
     reference: datetime,
+    *,
+    speaker: str | None = None,
 ) -> _Analysis:
     async def generate() -> tuple[TurnResult, float]:
         started = time.perf_counter()
-        result = await asyncio.to_thread(manager.send, key, text)
+        result = await asyncio.to_thread(manager.send, key, text, speaker=speaker)
         return result, time.perf_counter() - started
 
     gemma_task = asyncio.create_task(generate())
@@ -322,6 +420,8 @@ def _offer_reason(analysis: _Analysis, now: datetime) -> str:
         return "nein (kein Zeitpunkt)"
     if not analysis.input_text.strip():
         return "nein (keine Eingabe)"
+    if len(analysis.input_text.strip()) > MAX_REMINDER_TEXT:
+        return "nein (Eingabe zu lang)"
     return "ja"
 
 
@@ -367,32 +467,7 @@ async def _deliver_analysis(
 
     now = datetime.now(timezone.utc)
     offer_reason = _offer_reason(analysis, now)
-    draft = None
-    reply_markup = None
-    if offer_reason == "ja":
-        chat = update.effective_chat
-        user = update.effective_user
-        try:
-            draft = drafts.create(
-                chat_id=chat.id,
-                user_id=user.id,
-                message_thread_id=getattr(message, "message_thread_id", None),
-                source_message_id=message.message_id,
-                text=analysis.input_text,
-                due_utc=analysis.time.result.due_utc,
-                now=now,
-            )
-        except (ValueError, AttributeError):
-            offer_reason = "nein (Zeitpunkt vergangen)"
-        else:
-            reply_markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton(
-                    offer_label(draft.due_utc, now),
-                    callback_data=callback_create(draft.token),
-                )
-            ]])
-
-    extra = result.text
+    base = result.text
     if debug:
         debug_block = debug_text(
             DebugInfo(
@@ -403,19 +478,90 @@ async def _deliver_analysis(
                 offer_reason=offer_reason,
             )
         )
-        extra = f"{extra}\n\n{debug_block}"
+        base = f"{base}\n\n{debug_block}"
+
+    chat = update.effective_chat
+    user = update.effective_user
+    draft = None
+    if offer_reason == "ja":
+        try:
+            draft = drafts.create(
+                chat_id=chat.id,
+                user_id=user.id,
+                message_thread_id=_thread_id(chat, message),
+                source_message_id=message.message_id,
+                text=analysis.input_text,
+                due_utc=analysis.time.result.due_utc,
+                answer_text=base,
+                now=now,
+            )
+        except (ValueError, AttributeError):
+            offer_reason = "nein (Zeitpunkt vergangen oder Text ungültig)"
+
+    if draft is None:
+        await _deliver_result(message, base, status)
+        return
+
+    group = chat.id < 0
+    markup = _draft_markup(draft)
+    combined = offer_text(draft, group=group)
     try:
-        sent = await _deliver_result(message, extra, status, reply_markup=reply_markup)
-    except Exception:
-        if draft is not None:
-            drafts.remove(draft.token)
-        raise
-    if draft is not None:
-        message_id = getattr(sent, "message_id", None)
-        if message_id is None:
-            drafts.remove(draft.token)
+        if len(combined) <= MAX_MESSAGE:
+            sent = await _deliver_result(message, combined, status, reply_markup=markup)
         else:
-            drafts.attach_offer(draft.token, message_id)
+            await _deliver_result(message, base, status)
+            sent = await message.reply_text(
+                preview_text(draft, group=group),
+                reply_markup=markup,
+            )
+    except Exception:
+        drafts.remove(draft.token)
+        raise
+    message_id = getattr(sent, "message_id", None)
+    if message_id is None:
+        drafts.remove(draft.token)
+    else:
+        drafts.attach_offer(draft.token, message_id)
+
+
+async def _handle_reminders(
+    update: Update,
+    config: Config,
+    store: ReminderStore,
+    speakers: SpeakerRegistry,
+) -> None:
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    text, markup = _overview_payload(
+        store, speakers, chat, user, _thread_id(chat, message), 0
+    )
+    await message.reply_text(text, reply_markup=markup)
+
+
+def _overview_payload(store, speakers, chat, user, thread_id, page):
+    total = store.count_open_for(chat.id, thread_id)
+    pages = max(1, (total + OVERVIEW_PAGE_SIZE - 1) // OVERVIEW_PAGE_SIZE)
+    page = min(max(0, int(page)), pages - 1)
+    rows = store.list_open(
+        chat.id,
+        thread_id,
+        limit=OVERVIEW_PAGE_SIZE,
+        offset=page * OVERVIEW_PAGE_SIZE,
+    )
+    labels = speakers.labels(chat.id) if chat.type != "private" else {}
+    now = datetime.now(timezone.utc)
+    text = overview_text(
+        rows,
+        now=now,
+        group=chat.type != "private",
+        creator_labels=labels,
+        page=page + 1,
+        total=total,
+    )
+    return text, _overview_markup(rows, page, pages, user.id)
 
 
 async def _handle_command(
@@ -424,6 +570,8 @@ async def _handle_command(
     config: Config,
     manager: ChatManager,
     drafts: ReminderDrafts,
+    store: ReminderStore,
+    speakers: SpeakerRegistry,
 ) -> None:
     message = update.effective_message
     text = (message.text or "").strip()
@@ -435,8 +583,10 @@ async def _handle_command(
     elif command == "/reset":
         key = _key(update)
         manager.reset(key)
-        drafts.remove_for(key.chat_id, update.effective_user.id)
-        await message.reply_text("Neues Gespräch gestartet.")
+        drafts.remove_for(key.chat_id, update.effective_user.id, key.thread_id)
+        await message.reply_text(
+            "Neues Gespräch gestartet. Gespeicherte Erinnerungen bleiben erhalten."
+        )
     elif command == "/status":
         token_count, message_count = manager.status(_key(update))
         await message.reply_text(
@@ -452,6 +602,60 @@ async def _handle_command(
         else:
             _DEBUG_USERS.add(key)
             await message.reply_text("Zeitdiagnose eingeschaltet.")
+    elif command == "/erinnerungen":
+        await _handle_reminders(update, config, store, speakers)
+
+
+async def _handle_edit_reply(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    drafts: ReminderDrafts,
+) -> bool:
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return False
+    if message.voice or message.audio or message.document:
+        return False
+    if not message.reply_to_message or not (message.text or "").strip():
+        return False
+    reply_to = getattr(message.reply_to_message, "message_id", None)
+    if reply_to is None:
+        return False
+    draft = drafts.find_editing(
+        chat_id=chat.id,
+        user_id=user.id,
+        message_thread_id=_thread_id(chat, message),
+        reply_to_message_id=reply_to,
+    )
+    if draft is None:
+        return False
+    updated = drafts.update_text(draft.token, message.text)
+    if updated is None:
+        await message.reply_text(
+            f"Der Text ist leer oder zu lang (maximal {MAX_REMINDER_TEXT} Zeichen)."
+        )
+        return True
+    group = chat.id < 0
+    preview = preview_text(updated, group=group)
+    try:
+        await message.reply_to_message.edit_text(
+            preview,
+            reply_markup=_draft_markup(updated),
+        )
+    except Exception as exc:
+        log.error("Textvorschau konnte nicht aktualisiert werden: %s", type(exc).__name__)
+        try:
+            sent = await message.reply_text(
+                preview,
+                reply_markup=_draft_markup(updated),
+            )
+        except Exception:
+            drafts.remove(updated.token)
+            return True
+        drafts.attach_offer(updated.token, sent.message_id)
+    return True
 
 
 async def _handle_text(
@@ -461,6 +665,7 @@ async def _handle_text(
     duckling: DucklingClient,
     drafts: ReminderDrafts,
     username: str,
+    speakers: SpeakerRegistry,
     *,
     text_override: str | None = None,
 ) -> None:
@@ -474,11 +679,14 @@ async def _handle_text(
         return
     key = _key(update)
     reference = _message_time(message)
+    speaker = _speaker(update, speakers)
     await message.chat.send_action("typing")
     debug = _debug_enabled(update)
 
     async def work():
-        return await _analyze(manager, key, text, duckling, reference)
+        return await _analyze(
+            manager, key, text, duckling, reference, speaker=speaker
+        )
 
     analysis, status, error = await _with_placeholder(message, work())
     if error is not None:
@@ -501,6 +709,7 @@ async def _handle_audio(
     stt: SttManager | None,
     duckling: DucklingClient,
     drafts: ReminderDrafts,
+    speakers: SpeakerRegistry,
 ) -> None:
     message = update.effective_message
     chat = update.effective_chat
@@ -524,6 +733,7 @@ async def _handle_audio(
         return
     key = _key(update)
     reference = _message_time(message)
+    speaker = _speaker(update, speakers)
     await message.chat.send_action("typing")
     debug = _debug_enabled(update)
 
@@ -549,7 +759,9 @@ async def _handle_audio(
         stt_seconds = time.perf_counter() - started
         if not transcript:
             raise _VoiceError("Ich habe nichts verstanden. Bitte sprich noch einmal deutlich.")
-        analysis = await _analyze(manager, key, transcript, duckling, reference)
+        analysis = await _analyze(
+            manager, key, transcript, duckling, reference, speaker=speaker
+        )
         return analysis, transcript, stt_seconds
 
     outcome, status, error = await _with_placeholder(message, work())
@@ -577,91 +789,192 @@ async def _handle_audio(
     )
 
 
+async def _handle_confirm(
+    query,
+    draft,
+    store: ReminderStore,
+    drafts: ReminderDrafts,
+) -> None:
+    claimed = drafts.claim_confirm(draft.token)
+    if claimed is None:
+        return
+    try:
+        reminder_id = store.add(claimed)
+    except Exception as exc:
+        drafts.release_confirm(claimed.token)
+        log.error("Erinnerung speichern fehlgeschlagen: %s", type(exc).__name__)
+        await _edit_callback_message(
+            query, failed_text() + "\n\n" + preview_text(claimed, group=claimed.chat_id < 0),
+            reply_markup=_draft_markup(claimed),
+        )
+        return
+    if reminder_id is None:
+        finder = getattr(store, "find_by_token", None)
+        existing = finder(claimed.token) if callable(finder) else None
+        drafts.remove(claimed.token)
+        if existing is not None:
+            await _edit_callback_message(
+                query,
+                "Erinnerung ist bereits gespeichert. Es wurde kein neuer Eintrag angelegt.",
+            )
+        else:
+            await _edit_callback_message(query, failed_text())
+        return
+    drafts.remove(claimed.token)
+    await _edit_callback_message(
+        query,
+        success_text(claimed.due_utc, claimed.text, group=claimed.chat_id < 0),
+    )
+
+
+async def _handle_delete(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    store: ReminderStore,
+    action: str,
+    reminder_id: int,
+    chat,
+    user,
+    thread_id: int | None,
+) -> None:
+    row = store.get(reminder_id)
+    if row is None:
+        await _edit_callback_message(query, "Erinnerung nicht mehr vorhanden.")
+        return
+    if (
+        int(row["chat_id"]) != chat.id
+        or row["message_thread_id"] != thread_id
+        or int(row["creator_id"]) != user.id
+        or row["sent_at"] is not None
+        or row["failed_at"] is not None
+    ):
+        return
+    if action == "delete_cancel":
+        await _edit_callback_message(query, "Löschen abgebrochen.")
+        return
+    if action == "delete":
+        markup = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "Löschen bestätigen", callback_data=callback_delete_confirm(reminder_id)
+                ),
+                InlineKeyboardButton(
+                    "Abbrechen", callback_data=callback_delete_cancel(reminder_id)
+                ),
+            ]
+        ])
+        await _edit_callback_message(
+            query,
+            delete_preview_text(row, group=chat.id < 0),
+            reply_markup=markup,
+        )
+        return
+    if action != "delete_confirm":
+        return
+    scheduler = None
+    bot_data = getattr(context, "bot_data", None)
+    if isinstance(bot_data, dict):
+        scheduler = bot_data.get("reminder_scheduler")
+    if scheduler is not None:
+        deleted = await scheduler.delete_reminder(
+            reminder_id, chat.id, user.id, thread_id
+        )
+    else:
+        deleted = store.delete_for(reminder_id, chat.id, user.id, thread_id)
+    if deleted:
+        await _edit_callback_message(query, deleted_text())
+        return
+    current = store.get(reminder_id)
+    if current is None:
+        message = "Erinnerung war bereits gelöscht."
+    elif current["sent_at"] is not None:
+        message = "Erinnerung wurde bereits zugestellt und kann nicht mehr gelöscht werden."
+    elif current["failed_at"] is not None:
+        message = "Erinnerung ist fehlgeschlagen und kann nicht gelöscht werden."
+    else:
+        message = "Erinnerung konnte nicht gelöscht werden."
+    await _edit_callback_message(query, message)
+
+
 async def _on_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     config: Config,
     store: ReminderStore,
     drafts: ReminderDrafts,
+    speakers: SpeakerRegistry | None = None,
 ) -> None:
     query = update.callback_query
     if query is None:
         return
-    try:
-        await query.answer()
-    except Exception:
-        return
-    if not _is_allowed(update, config):
-        return
-    parsed = parse_callback(query.data or "")
-    if parsed is None:
-        return
-    action, token = parsed
+    parsed = parse_callback(query.data)
     message = query.message
     chat = update.effective_chat
     user = query.from_user
-    if message is None or chat is None or user is None:
+    if (
+        not _is_allowed(update, config)
+        or user is None or user.id != update.effective_user.id
+        or user.is_bot or getattr(user, "is_anonymous", False)
+        or message is None or chat is None or parsed is None
+    ):
+        try:
+            await query.answer()
+        except Exception:
+            pass
         return
-    draft = drafts.get(token)
-    if draft is None:
+
+    action, value = parsed
+    thread_id = _thread_id(chat, message)
+    # Callback data alone is not proof that this button was offered.
+    markup = getattr(message, "reply_markup", None)
+    offered = any(
+        button.callback_data == query.data
+        for row in getattr(markup, "inline_keyboard", ())
+        for button in row
+    )
+    draft_action = action in {"save", "edit", "cancel"}
+    draft = drafts.get(value) if draft_action else None
+    stale = not offered or action == "legacy" or (draft_action and draft is None)
+    try:
+        # A stale click must never replace a newer preview or a save receipt.
+        await query.answer(text=expired_text() if stale else None)
+    except Exception:
+        return
+    if stale:
+        return
+    if action == "list":
+        text, markup = _overview_payload(
+            store, speakers or SpeakerRegistry(), chat, user, thread_id, int(value)
+        )
+        await _edit_callback_message(query, text, reply_markup=markup)
+        return
+    if action in {"delete", "delete_confirm", "delete_cancel"}:
+        await _handle_delete(
+            query, context, store, action, int(value), chat, user, thread_id
+        )
         return
     if (
-        draft.chat_id != chat.id
+        draft is None or draft.status != "offered"
+        or draft.chat_id != chat.id
         or draft.user_id != user.id
+        or draft.message_thread_id != thread_id
         or draft.offer_message_id != message.message_id
     ):
         return
-    now = datetime.now(timezone.utc)
-    if action == "create":
-        draft = drafts.mark_previewed(token, now)
-        if draft is None or draft.status != "previewed":
+    if action == "cancel":
+        drafts.remove(value)
+        await _edit_callback_message(query, cancel_text())
+    elif action == "edit":
+        editing = drafts.mark_editing(value)
+        if editing is None:
             return
-        markup = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "✅ Bestätigen", callback_data=callback_confirm(token)
-            ),
-            InlineKeyboardButton(
-                "Verwerfen", callback_data=callback_cancel(token)
-            ),
-        ]])
-        try:
-            await query.edit_message_text(
-                preview_text(draft, group=chat.id < 0),
-                reply_markup=markup,
-            )
-        except Exception as exc:
-            log.error("Vorschau-Edit fehlgeschlagen: %s", type(exc).__name__)
-    elif action == "cancel":
-        drafts.remove(token)
-        try:
-            await query.edit_message_text(cancel_text(), reply_markup=None)
-        except Exception as exc:
-            log.error("Verwerfen-Edit fehlgeschlagen: %s", type(exc).__name__)
-    elif action == "confirm":
-        claimed = drafts.claim_confirm(token, now)
-        if claimed is None:
-            return
-        try:
-            store.add(claimed, now=now)
-        except Exception as exc:
-            drafts.release_confirm(token)
-            log.error("Erinnerung speichern fehlgeschlagen: %s", type(exc).__name__)
-            try:
-                await query.edit_message_text(
-                    "Speichern fehlgeschlagen. Bitte versuche es erneut.",
-                    reply_markup=None,
-                )
-            except Exception:
-                pass
-            return
-        drafts.remove(token)
-        try:
-            await query.edit_message_text(
-                success_text(claimed.due_utc, group=chat.id < 0),
-                reply_markup=None,
-            )
-        except Exception as exc:
-            log.error("Bestätigungs-Edit fehlgeschlagen: %s", type(exc).__name__)
+        await _edit_callback_message(
+            query,
+            preview_text(editing, group=chat.id < 0)
+            + "\n\nSende den neuen Erinnerungstext als Antwort auf diese Nachricht.",
+        )
+    elif action == "save":
+        await _handle_confirm(query, draft, store, drafts)
 
 
 async def _on_update(
@@ -672,6 +985,8 @@ async def _on_update(
     stt: SttManager | None,
     duckling: DucklingClient,
     drafts: ReminderDrafts,
+    store: ReminderStore | None = None,
+    speakers: SpeakerRegistry | None = None,
 ) -> None:
     message = update.effective_message
     chat = update.effective_chat
@@ -683,12 +998,19 @@ async def _on_update(
     bot = context.bot
     if not _is_addressed(update, bot.id, bot.username or ""):
         return
+    speakers = speakers or SpeakerRegistry()
     text = message.text or ""
     if text.startswith("/"):
-        await _handle_command(update, context, config, manager, drafts)
+        await _handle_command(
+            update, context, config, manager, drafts, store, speakers
+        )
+        return
+    if await _handle_edit_reply(update, context, drafts):
         return
     if message.voice or message.audio:
-        await _handle_audio(update, config, manager, stt, duckling, drafts)
+        if chat.type != "private" and not _is_reply_to_bot(message, bot.id):
+            return
+        await _handle_audio(update, config, manager, stt, duckling, drafts, speakers)
         return
     if message.document:
         await message.reply_text("Dokumente werden noch nicht verarbeitet.")
@@ -702,6 +1024,7 @@ async def _on_update(
         duckling,
         drafts,
         bot.username or "",
+        speakers,
     )
 
 
@@ -713,11 +1036,15 @@ def run_bot(
     store: ReminderStore,
     drafts: ReminderDrafts,
 ) -> None:
+    speakers = SpeakerRegistry()
+
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await _on_update(update, context, config, manager, stt, duckling, drafts)
+        await _on_update(
+            update, context, config, manager, stt, duckling, drafts, store, speakers
+        )
 
     async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await _on_callback(update, context, config, store, drafts)
+        await _on_callback(update, context, config, store, drafts, speakers)
 
     async def post_init(application: Application):
         scheduler = ReminderScheduler(application.bot, store, config)

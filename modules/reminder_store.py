@@ -93,10 +93,104 @@ class ReminderStore:
                   AND due_utc <= ?
                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                 ORDER BY due_utc, id
-                LIMIT 100
+                LIMIT 500
                 """,
                 (current, current),
             ).fetchall()
+
+    def find_by_token(self, token: str) -> sqlite3.Row | None:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM reminders WHERE draft_token = ?", (token,)
+            ).fetchone()
+
+    def list_open(
+        self,
+        chat_id: int,
+        thread_id: int | None,
+        *,
+        limit: int,
+        offset: int,
+    ) -> list[sqlite3.Row]:
+        if thread_id is None:
+            thread_sql = "message_thread_id IS NULL"
+            params = (chat_id, int(limit), int(offset))
+        else:
+            thread_sql = "message_thread_id = ?"
+            params = (chat_id, int(thread_id), int(limit), int(offset))
+        with self._lock:
+            return self._conn.execute(
+                f"""
+                SELECT * FROM reminders
+                WHERE chat_id = ?
+                  AND sent_at IS NULL
+                  AND failed_at IS NULL
+                  AND {thread_sql}
+                ORDER BY due_utc, id
+                LIMIT ? OFFSET ?
+                """,
+                params,
+            ).fetchall()
+
+    def count_open_for(self, chat_id: int, thread_id: int | None) -> int:
+        if thread_id is None:
+            thread_sql = "message_thread_id IS NULL"
+            params = (chat_id,)
+        else:
+            thread_sql = "message_thread_id = ?"
+            params = (chat_id, int(thread_id))
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT COUNT(*) AS count FROM reminders
+                WHERE chat_id = ?
+                  AND sent_at IS NULL
+                  AND failed_at IS NULL
+                  AND {thread_sql}
+                """,
+                params,
+            ).fetchone()
+            return int(row["count"])
+
+    def delete_for(
+        self,
+        reminder_id: int,
+        chat_id: int,
+        creator_id: int,
+        thread_id: int | None,
+    ) -> bool:
+        if thread_id is None:
+            thread_sql = "message_thread_id IS NULL"
+            params = (reminder_id, chat_id, creator_id)
+        else:
+            thread_sql = "message_thread_id = ?"
+            params = (reminder_id, chat_id, creator_id, int(thread_id))
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                f"""
+                DELETE FROM reminders
+                WHERE id = ?
+                  AND chat_id = ?
+                  AND creator_id = ?
+                  AND sent_at IS NULL
+                  AND failed_at IS NULL
+                  AND {thread_sql}
+                """,
+                params,
+            )
+            return cursor.rowcount > 0
+
+    def purge_sent(self, cutoff: datetime) -> int:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                DELETE FROM reminders
+                WHERE sent_at IS NOT NULL
+                  AND sent_at <= ?
+                """,
+                (utc_text(cutoff),),
+            )
+            return int(cursor.rowcount)
 
     def mark_sent(self, reminder_id: int, now: datetime) -> None:
         with self._lock, self._conn:

@@ -38,11 +38,16 @@ englisch.
   Proxy. `modules/time_resolver.py` normalisiert Duckling-Rohdaten
   deterministisch. Beide sind unabhängig vom Gemma-Kontext.
 - `modules/reminder_store.py` ist die einzige SQLite-Persistenz für bestätigte
-  Erinnerungen. `modules/reminders.py` enthält kurzlebige Entwürfe, Callback-
-  Daten, Formatierung und den asynchronen Scheduler.
+  Erinnerungen, offene Listen und die 7-Tage-Bereinigung zugestellter Zeilen.
+  `modules/reminders.py` enthält kurzlebige Entwürfe, Callback-Daten,
+  Ein-Klick-/Textänderungs-/Übersichtslogik, Formatierung und den asynchronen
+  Scheduler.
 - `modules/telegram_bot.py` enthält Transport, Berechtigungen, Adressierung,
   Befehle, Callback-Prüfung und den gemeinsamen Text-/Sprachpfad. Keine
   Modellaufrufe für administrative Befehle oder Buttoninteraktionen.
+- `modules/speakers.py` enthält ausschließlich das flüchtige, bereinigte
+  Sprecherregister für Gruppen; keine Persistenz und keine Telegram-IDs im
+  Modelltext.
 - `modules/diagnostics.py` enthält ausschließlich die kompakte Zeitdiagnose.
 - `modules/local_http.py` baut lokale HTTP-Opener ohne Proxy und Redirects.
 - `modules/stt.py` und `scripts/parakeet_worker.py` liefern unveränderte lokale
@@ -57,14 +62,21 @@ englisch.
 - Der gespeicherte Text ist die ursprüngliche Nutzereingabe beziehungsweise das
   unveränderte Transkript. Keine Modelltitel, keine semantische Umformulierung.
 - Keine Datenbankänderung vor ausdrücklicher Bestätigung.
-- Entwürfe sind an Chat, Nutzer, ursprüngliche Nachricht und Botnachricht
-  gebunden, höchstens zehn Minuten gültig und nur im RAM.
+- Entwürfe sind an Chat, Nutzer, Forenthema, ursprüngliche Nachricht und
+  Botnachricht gebunden, höchstens zehn Minuten gültig und nur im RAM.
 - Callback-Daten enthalten nur Aktionskennung und undurchsichtige Referenz.
 - Bestätigungen sind einmalig; `draft_token` ist in SQLite eindeutig.
 - Entwürfe und bestätigte Erinnerungen sind getrennt. `/reset` löscht keine
   bestätigten Erinnerungen.
+- `/erinnerungen` liest offene Einträge direkt aus SQLite, paginiert und erlaubt
+  Löschen nur durch den Ersteller nach Bestätigung.
+- Textänderung erfolgt ausschließlich als Antwort auf die Vorschau und ohne
+  Gemma-/Duckling-Aufruf; der Zeitpunkt bleibt unverändert.
 - Der Scheduler läuft im selben Bot-Prozess. Kein Cronjob, kein zweiter Poller,
-  kein weiterer Daemon.
+  kein weiterer Daemon. Temporäre Fehler werden ohne feste Endgrenze mit
+  Backoff bis fünf Minuten wiederholt; permanente Fehler werden terminal.
+- Zugestellte Erinnerungen werden nach sieben Tagen anhand von `sent_at`
+  entfernt; offene und fehlgeschlagene Einträge bleiben erhalten.
 - Zustellungen prüfen die aktuellen Allowlisten erneut.
 - At-least-once zwischen Telegram-Versand und `sent_at` ist dokumentiert.
 

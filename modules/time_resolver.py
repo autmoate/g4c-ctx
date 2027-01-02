@@ -4,6 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 
+CALENDAR_UNITS = {"month", "year"}
+ROUNDING_TOLERANCE_SECONDS = 90
+
 
 @dataclass
 class TimeResult:
@@ -69,7 +72,15 @@ def _duration_items(raw):
         seconds = normalized.get("value")
         if type(seconds) is not int or seconds <= 0:
             continue
-        items.append({"body": body, "dim": "duration", "seconds": seconds, "raw": item})
+        unit = str(value.get("unit") or "").casefold()
+        items.append({
+            "body": body,
+            "dim": "duration",
+            "seconds": seconds,
+            "unit": unit,
+            "calendar": unit in CALENDAR_UNITS,
+            "raw": item,
+        })
     return items
 
 
@@ -118,6 +129,22 @@ def _alternative_dates(item) -> set:
     return dates
 
 
+def _forward_duration(time_item, duration, base: datetime, zone: tzinfo) -> bool:
+    seconds = duration["seconds"]
+    base_utc = base.astimezone(timezone.utc)
+    utc_delta = (
+        time_item["value"].astimezone(timezone.utc) - base_utc
+    ).total_seconds()
+    if utc_delta >= 0 and abs(utc_delta - seconds) <= ROUNDING_TOLERANCE_SECONDS:
+        return True
+    base_wall = base.astimezone(zone).replace(tzinfo=None)
+    wall_delta = (time_item["wall"] - base_wall).total_seconds()
+    return (
+        wall_delta >= 0
+        and abs(wall_delta - seconds) <= ROUNDING_TOLERANCE_SECONDS
+    )
+
+
 def _duration_match(time_item, durations) -> str | None:
     if time_item.get("kind") != "value":
         return None
@@ -152,13 +179,20 @@ def resolve(raw_time, raw_duration, base: datetime, zone: tzinfo) -> TimeResult:
     durations = _duration_items(raw_duration)
     if not times:
         if len(durations) == 1:
-            due = base.astimezone(timezone.utc) + timedelta(seconds=durations[0]["seconds"])
+            duration = durations[0]
+            if duration["calendar"]:
+                return TimeResult(
+                    "ambiguous",
+                    reason="Kalenderdauer ohne eindeutigen Zeitpunkt",
+                    candidates=[duration["raw"]],
+                )
+            due = base.astimezone(timezone.utc) + timedelta(seconds=duration["seconds"])
             return TimeResult(
                 "resolved",
                 due_utc=due,
                 local=due.astimezone(zone),
                 reason="Dauer ab Nachrichtenzeit",
-                candidates=[durations[0]["raw"]],
+                candidates=[duration["raw"]],
             )
         if len(durations) > 1:
             return TimeResult(
@@ -177,14 +211,20 @@ def resolve(raw_time, raw_duration, base: datetime, zone: tzinfo) -> TimeResult:
                 candidates=[item["raw"], *[x["raw"] for x in durations]],
             )
         if match == "embedded" and len(durations) == 1:
-            due = base.astimezone(timezone.utc) + timedelta(seconds=durations[0]["seconds"])
-            return TimeResult(
-                "resolved",
-                due_utc=due,
-                local=due.astimezone(zone),
-                reason="Dauer ab Nachrichtenzeit",
-                candidates=[item["raw"], durations[0]["raw"]],
-            )
+            duration = durations[0]
+            if not duration["calendar"] and _forward_duration(
+                item, duration, base, zone
+            ):
+                due = base.astimezone(timezone.utc) + timedelta(
+                    seconds=duration["seconds"]
+                )
+                return TimeResult(
+                    "resolved",
+                    due_utc=due,
+                    local=due.astimezone(zone),
+                    reason="Dauer ab Nachrichtenzeit",
+                    candidates=[item["raw"], duration["raw"]],
+                )
         if len(durations) > 1:
             return TimeResult(
                 "ambiguous",

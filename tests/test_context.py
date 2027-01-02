@@ -144,6 +144,30 @@ class ChatManagerTests(unittest.TestCase):
         self.assertEqual(manager._sessions[PRIVATE].history[0]["content"], "Hallo privat")
         self.assertEqual(manager._sessions[GROUP].history[0]["content"], "Hallo Gruppe")
 
+    def test_speakers_are_only_added_to_group_model_input(self):
+        manager = self.manager(["ok", "ok", "ok"])
+        manager.send(GROUP, "Kaffee", speaker="Alex")
+        manager.send(GROUP, "Tee", speaker="Alex B")
+        manager.send(PRIVATE, "Milch", speaker="Alex")
+        self.assertEqual(self.engine.send_calls, ["Alex: Kaffee", "Alex B: Tee", "Milch"])
+        self.assertEqual(manager._sessions[GROUP].history[2]["content"], "Alex B: Tee")
+        self.assertEqual(manager._sessions[PRIVATE].history[0]["content"], "Milch")
+
+    def test_topics_are_separate_and_rebuild_preserves_speakers(self):
+        first = SessionKey(GROUP.chat_id, None, 4)
+        second = SessionKey(GROUP.chat_id, None, 8)
+        manager = self.manager(["ok"] * 10, context_tokens=86)
+        manager.send(second, "Anderes Thema", speaker="Sam")
+        for index in range(8):
+            result = manager.send(first, f"Frage {index}", speaker="Alex")
+        self.assertTrue(result.trimmed)
+        rebuilt = self.engine.create_calls[-1]["messages"]
+        self.assertEqual(rebuilt, manager._sessions[first].history[:-2])
+        self.assertTrue(rebuilt)
+        self.assertTrue(all(m["content"].startswith("Alex: ") for m in rebuilt[::2]))
+        manager.reset(first)
+        self.assertEqual(manager._sessions[second].history[0]["content"], "Sam: Anderes Thema")
+
     def test_reset_closes_only_the_selected_session(self):
         manager = self.manager(["eins", "zwei", "drei"])
         manager.send(PRIVATE, "eins")

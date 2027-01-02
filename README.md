@@ -14,8 +14,8 @@ Telegram
   → Gemma (natürlicher Dialog)        ─┐
   → Duckling (Zeitangaben)             ├─ unabhängig
   → Python-Zeitresolver (Validierung) ─┘
-  → optionale Schaltfläche
-  → Vorschau → Bestätigung → SQLite
+  → optionale Vorschau mit Buttons
+  → Ein-Klick-Bestätigung → SQLite
   → Scheduler → Telegram-Zustellung
 ```
 
@@ -26,7 +26,7 @@ Duckling-Ergebnisse werden nicht in den Gemma-Prompt übernommen. Gemma-Antworte
 werden nicht maschinell als Erinnerungsauftrag interpretiert.
 
 Es gibt keine automatische Intent-Klassifikation. Nur der Nutzer entscheidet
-über die Schaltfläche, ob ein Erinnerungsentwurf geöffnet wird.
+über die Schaltfläche, ob ein Erinnerungsentwurf gespeichert wird.
 
 ## Eingefrorene Runtime
 
@@ -49,12 +49,17 @@ Es gibt keine automatische Intent-Klassifikation. Nur der Nutzer entscheidet
 ## Erinnerungsablauf
 
 1. Gemma antwortet normal.
-2. Python bietet bei einem eindeutigen zukünftigen Zeitpunkt eine optionale
-   Schaltfläche an.
-3. Die Schaltfläche öffnet eine deterministische Vorschau mit dem
-   ursprünglichen Nutzertext.
-4. Erst `✅ Bestätigen` schreibt atomar in SQLite.
-5. Der Scheduler stellt fällige Erinnerungen im ursprünglichen Chat zu.
+2. Python zeigt bei einem eindeutigen zukünftigen Zeitpunkt direkt unter der
+   Antwort eine deterministische Vorschau mit dem ursprünglichen Nutzertext,
+   dem Hinweis `Noch nicht gespeichert.` und den Buttons `🔔 Erinnern`,
+   `✏️ Text ändern` und `Verwerfen`.
+3. `🔔 Erinnern` schreibt atomar in SQLite. `Verwerfen` ändert nichts. Es gibt
+   keinen zusätzlichen Bestätigungsdialog.
+4. `✏️ Text ändern` fordert den neuen Erinnerungstext als Antwort auf die
+   Vorschau an. Die Antwort wird ohne Gemma- oder Duckling-Aufruf übernommen;
+   der Zeitpunkt bleibt unverändert.
+5. Der Scheduler stellt fällige Erinnerungen im ursprünglichen Chat und, bei
+   Forenthemen, im ursprünglichen Thema zu.
 
 Eine Schaltfläche erscheint nur bei:
 
@@ -75,16 +80,33 @@ Erinnerung.
 
 ## Entwürfe und Bestätigung
 
-- Entwürfe liegen ausschließlich im RAM.
+- Entwürfe liegen ausschließlich im RAM, maximal 64 gleichzeitig.
 - Höchstens zehn Minuten gültig, spätestens bis zum Zielzeitpunkt.
-- Gebunden an Chat, Nutzer, ursprüngliche Nachricht und Botnachricht.
+- Gebunden an Chat, Nutzer, Forenthema, ursprüngliche Nachricht und Botnachricht.
 - Callback-Daten enthalten nur eine kurze Aktion und eine zufällige,
-  undurchsichtige Referenz.
+  undurchsichtige Referenz (maximal 26 Byte, PTB-Limit 64 Byte).
 - Ein anderes Gruppenmitglied kann fremde Entwürfe weder bestätigen noch
-  verwerfen.
+  verwerfen oder ändern.
+- `✏️ Text ändern` rotiert die Referenz; ein alter Button bestätigt niemals
+  versehentlich den geänderten Text.
 - Natürliche Antworten wie „Ja“ oder „Danke“ bestätigen nichts.
 - Verwerfen ändert keine Datenbank.
 - Nach einem Prozessneustart sind alte Buttons nicht mehr gültig.
+
+## Erinnerungsübersicht
+
+`/erinnerungen` liest direkt aus SQLite und zeigt die offenen Erinnerungen des
+aktuellen Chats und Forenthemas chronologisch, sechs Einträge pro Seite.
+
+- Überfällige Einträge werden mit `überfällig` gekennzeichnet.
+- In Gruppen wird, soweit der Sprecher seit Prozessstart bekannt ist, der
+  Anzeigename des Erstellers ergänzt.
+- Nur der Ersteller erhält Löschbuttons. Fremde Einträge sind lesbar, aber
+  nicht löschbar.
+- Löschen erfordert eine zweite Bestätigung und wartet auf eine laufende
+  Zustellung; danach wird die Zeile nicht erneut versendet.
+- Zugestellte Erinnerungen erscheinen nicht mehr in der Übersicht.
+- Pagination und Löschbuttons sind an Chat, Nutzer und Thema gebunden.
 
 ## SQLite
 
@@ -97,26 +119,35 @@ attempts, next_attempt_at, failed_at, last_error
 ```
 
 - `draft_token` ist eindeutig und verhindert doppelte Inserts.
-- Schreibvorgänge sind atomar.
-- Erfolgsmeldung erst nach erfolgreichem Commit.
+- Schreibvorgänge sind atomar; die Erfolgsmeldung erscheint erst nach dem
+  Commit.
 - Verzeichnis `0700`, Datenbank `0600`.
 - Keine vorhandene Kalender-, Timer- oder Reminder-Datenbank wird geöffnet.
 - `/reset` löscht den Gesprächskontext und offene Entwürfe des Nutzers, aber
   keine bestätigten Erinnerungen.
+- Zugestellte Erinnerungen werden nach sieben Tagen anhand von `sent_at`
+  entfernt. Offene, fehlgeschlagene und noch nicht zugestellte Einträge bleiben
+  erhalten. Die Bereinigung läuft stündlich im Bot-Prozess, nicht per Cron.
+- Fehlgeschlagene Einträge bleiben zur Diagnose in SQLite und werden nicht
+  automatisch gelöscht.
 
 ## Scheduler
 
 Ein asynchroner Task im bestehenden Bot-Prozess prüft alle 15 Sekunden fällige
-offene Erinnerungen.
+offene Erinnerungen, maximal 500 pro Lauf.
 
 - Kein zweiter Poller, kein Cronjob, kein zusätzlicher Daemon.
 - Überfällige Erinnerungen werden nach einem manuellen Neustart nachgeholt.
 - `sent_at` verhindert regulären Doppelversand.
-- Temporäre Telegram-Fehler werden mit begrenztem Backoff wiederholt.
-- Permanente Fehler werden terminal markiert.
+- Temporäre Telegram-Fehler werden ohne feste Endgrenze wiederholt; der Backoff
+  wächst bis maximal fünf Minuten. `RetryAfter` wird berücksichtigt.
+- Permanente Fehler (`Forbidden`, `BadRequest`) werden terminal markiert.
+- Ein globaler Authentifizierungsfehler pausiert den Versand, markiert aber
+  nicht alle Einträge terminal.
 - Entzogene Nutzer-, Gruppen- oder Chatberechtigungen verhindern die Zustellung.
 - Ein Fehler einer Erinnerung beendet den Scheduler nicht.
 - Modellinferenz läuft in Worker-Threads und blockiert den Scheduler nicht.
+- Pro Erinnerung serialisiert ein Lock Zustellung und Löschung.
 
 Ein Absturz zwischen erfolgreicher Telegram-Zustellung und dem Setzen von
 `sent_at` kann zu einer Wiederholung führen (At-least-once). Es gibt keine
@@ -129,10 +160,17 @@ verteilte Transaktion.
 - Gruppen werden nur per eigener `@Mention` oder direkter Antwort auf den Bot
   angesprochen.
 - Gruppenbefehle benötigen `@botname` oder eine direkte Antwort auf den Bot.
+- Gruppen-Voice wird nur als direkte Antwort auf den Bot verarbeitet.
 - Unadressierte Gruppen-Voice wird vor jedem Download verworfen.
 - Unbekannte Nutzer, Gruppen, Bots, anonyme Absender und `sender_chat` werden
   ohne Antwort ignoriert.
 - Private und Gruppenkontexte sind getrennt.
+- Forenthemen verwenden getrennte Kontexte, Entwürfe und Erinnerungslisten.
+  `message_thread_id` wird nur bei echten Themen gesetzt.
+- In Gruppen erhält der Modelltext ein kurzes, stabiles Sprecherpräfix. Der
+  Anzeigename wird bereinigt und begrenzt; gleichnamige Teilnehmer erhalten
+  eine laufende Nummer. Duckling und die Erinnerung erhalten weiterhin den
+  unveränderten Originaltext ohne Präfix. Private Chats erhalten kein Präfix.
 
 Alle Berechtigungs- und Adressierungsprüfungen laufen vor Dateidownload,
 Parakeet, Duckling, Gemma, Kontextänderung, Platzhalter und Debugausgabe.
@@ -168,12 +206,14 @@ wird nicht persistiert und verändert die fachliche Verarbeitung nicht.
 - `/start`, `/help`: Bedienhilfe; nur bestätigte Erinnerungen werden gespeichert
 - `/status`: Kontextbudget und Nachrichtenzahl
 - `/reset`: neues Gespräch und offene Entwürfe des Nutzers verwerfen
+- `/erinnerungen`: offene Erinnerungen im aktuellen Chat/Thema anzeigen,
+  paginieren und eigene Einträge nach Bestätigung löschen
 - `/debug`: Zeitdiagnose für Nutzer und Chat ein/aus
 
 ## Start
 
 ```bash
-python -m unittest discover -v
+python -m unittest discover -s tests -v
 python app.py --check
 python app.py
 ```
@@ -227,7 +267,8 @@ Nur generische Platzhalter verwenden; keine Secrets in Dateien im Repository.
 - Relative Dauern werden sekundengenau über UTC und den ursprünglichen
   Telegram-Zeitpunkt berechnet.
 - Eine eingebettete Dauer hat Vorrang vor einem gleichzeitig gelieferten,
-  gröberen absoluten Zeitpunkt; sie wird nur einmal addiert.
+  gröberen absoluten Zeitpunkt, wenn sie mit diesem vorwärts konsistent ist; sie
+  wird nur einmal addiert. Widersprüchliche Fragmente werden nicht geraten.
 - Intervalle wie „ab 20 Uhr“ verwenden ihren Startzeitpunkt.
 - Tagesintervalle wie „nächsten fünf Tage“ werden nicht als fällige Dauer
   interpretiert.
@@ -241,26 +282,47 @@ Nur generische Platzhalter verwenden; keine Secrets in Dateien im Repository.
 
 - Keine automatische Intent-Erkennung; der Button kann auch bei einer bloßen
   Mitteilung mit klarem Zeitpunkt erscheinen.
-- Keine Erinnerungslisten, Wiederholungen, Kalender oder Monatsansichten.
-- Keine automatische Änderung oder Löschung per Freitext.
+- Keine Wiederholungen, Kalender oder Monatsansichten. Die Übersicht zeigt nur
+  offene Erinnerungen des aktuellen Chats/Themas.
+- Keine automatische Änderung oder Löschung per Freitext. Textänderung und
+  Löschung erfolgen ausschließlich über die angebotenen Buttons.
 - Fehlende Bezüge wie „daran“ bleiben in der Vorschau sichtbar und werden nicht
   aus früheren Gesprächsteilen ergänzt.
 - Gemma kann trotz Systemprompt gelegentlich eine falsche Zustandsbehauptung
   formulieren. Eine Gemma-Antwort ist niemals eine Speicherbestätigung.
 - Duckling bleibt ein externer lokaler Dienst; bei Ausfall antwortet Gemma
   weiter, die Zeitdiagnose zeigt den Fehler.
-- Fragmentierte Datumsangaben können `ambiguous` bleiben.
+- Fragmentierte Datumsangaben können `ambiguous` bleiben. Kalenderdauern wie
+  Monate oder Jahre werden ohne eindeutigen Zeitpunkt nicht geraten.
 - Bekannte Duckling-Grenzen wie „12 Uhr ein“ werden nicht durch eigene
   Sprachregexe korrigiert.
 - Bei vollem Kontext werden älteste vollständige Gesprächszüge verworfen.
 - Telegram-Zustellung bleibt at-least-once.
+- Zugestellte Erinnerungen werden nach sieben Tagen entfernt; fehlgeschlagene
+  Einträge bleiben zur Diagnose erhalten.
+- Ein Sprecherlabel für die Übersicht entsteht erst, wenn der Teilnehmer seit
+  Prozessstart mindestens einmal geschrieben hat; dauerhafte Profile gibt es
+  nicht.
 
 ## Tests
 
 Die Offline-Tests verwenden temporäre Datenbanken, temporäre Audios und keine
-echten Telegram-Nachrichten. Sie decken Konfiguration, Runtime-Kontext,
-Zugriffskontrolle, Adressierung, Voice-Pfad, Debugmodus, Originalzeit,
-Duckling-Fehler/Timeout, Proxy-/Redirect-Schutz, Zeitresolver, Sommerzeit,
-Fragmente, Jahreswechsel, Entwürfe, Callback-Bindung, Bestätigung, doppelte
-Bestätigung, SQLite-Persistenz über Prozesse, Scheduler, Wiederholung,
-Berechtigungsentzug und Neustart ab.
+echten Telegram-Nachrichten. Der vollständige Lauf umfasst **49
+Telegram-Flow-Tests** und **137 Tests insgesamt**.
+
+Abgedeckt sind unter anderem:
+
+- Konfiguration, Runtime-Kontext, Zugriffskontrolle und Adressierung,
+- Voice-Pfad, Debugmodus, Originalzeit und Duckling-Fehler/Timeout,
+- Proxy-/Redirect-Schutz, Zeitresolver, Sommerzeit, Fragmente und Jahreswechsel,
+- Ein-Klick-Vorschau, Textänderung, fremde/alte/abgelaufene Buttons,
+- doppelte Bestätigung, Fehler nach Commit, SQLite-Persistenz über Prozesse,
+- Übersicht, Pagination, Erstellerprüfung, Löschbestätigung und Löschrennen,
+- Scheduler, Wiederholung, `RetryAfter`, Berechtigungsentzug und Neustart,
+- Gruppen-/Themenbindung, Gruppen-Voice nur als Bot-Antwort und
+  Sprecherregister mit gleichnamigen Teilnehmern.
+
+Zusätzlich wurden auf dem VPS ein Lasttest mit 10.000 zukünftigen und 250
+fälligen Einträgen, ein synthetischer Gemma- und Parakeet-Sprachtest sowie die
+echte PTB-Tastatur (`python-telegram-bot` 22.8) geprüft. Der echte
+Telegram-Abnahmetest bleibt dem Nutzer vorbehalten.

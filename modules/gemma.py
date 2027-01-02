@@ -8,11 +8,8 @@ from typing import Any
 
 from litert_lm import (
     Backend,
-    ConstrainedDecodingConfig,
     Engine,
-    LiteRtLmConstraintProviderType,
     ModelInfo,
-    ResponseFormat,
     SpeculativeDecodingConfig,
     SpeculativeDecodingMode,
     ThinkingConfig,
@@ -90,23 +87,13 @@ class GemmaEngine:
         *,
         system_prompt: str,
         max_output_tokens: int | None = None,
-        constrained_json: bool = False,
     ):
         with self._lock:
-            constrained = (
-                ConstrainedDecodingConfig(
-                    enable=True,
-                    provider=LiteRtLmConstraintProviderType.LL_GUIDANCE,
-                )
-                if constrained_json
-                else None
-            )
             return self.engine.create_conversation(
                 messages=messages or [],
                 system_message=system_prompt,
                 automatic_tool_calling=False,
                 thinking_config=ThinkingConfig(enable_thinking=False),
-                constrained_decoding_config=constrained,
                 max_output_tokens=max_output_tokens or self.output_tokens,
                 speculative_decoding_config=SpeculativeDecodingConfig(
                     mode=SpeculativeDecodingMode.OFF
@@ -130,12 +117,8 @@ class GemmaEngine:
         text: str,
         *,
         max_output_tokens: int | None = None,
-        response_schema: dict | None = None,
     ) -> Generation:
         limit = max_output_tokens or self.output_tokens
-        response_format = (
-            ResponseFormat.json(response_schema) if response_schema else None
-        )
         with self._lock:
             if self._closed:
                 raise GemmaError("Engine ist geschlossen.")
@@ -143,7 +126,6 @@ class GemmaEngine:
                 text,
                 thinking_config=ThinkingConfig(enable_thinking=False),
                 max_output_tokens=limit,
-                response_format=response_format,
             )
         output_tokens = 0
         try:

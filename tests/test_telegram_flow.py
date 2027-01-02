@@ -1,21 +1,28 @@
-import asyncio
 import time
 import unittest
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 from modules.context import ContextLimitError, TurnResult
 from modules.duckling import TimeAnalysis
 from modules.reminder_store import ReminderStore
 from modules.reminders import (
+    OVERVIEW_PAGE_SIZE,
     ReminderDrafts,
+    ReminderScheduler,
     callback_cancel,
-    callback_confirm,
-    callback_create,
+    callback_delete,
+    callback_delete_cancel,
+    callback_delete_confirm,
+    callback_edit,
+    callback_list,
+    callback_save,
     parse_callback,
-    preview_text,
 )
+from modules.speakers import SpeakerRegistry
 from modules.telegram_bot import _DEBUG_USERS, _on_callback, _on_update
 from modules.time_resolver import TimeResult
 
@@ -31,8 +38,15 @@ class FakeSent:
         self.message_id = FakeSent.next_id
         self.text = text
         self.chat = chat
+        self.from_user = SimpleNamespace(id=999)
+        self.message_thread_id = None
+        self.is_topic_message = False
         self.markup = markup
         self.edits = []
+
+    @property
+    def reply_markup(self):
+        return self.markup
 
     async def edit_text(self, text, reply_markup=None):
         self.text = text
@@ -71,6 +85,8 @@ class FakeMessage:
 
     async def reply_text(self, text, reply_markup=None):
         sent = FakeSent(text, self.chat, reply_markup)
+        sent.message_thread_id = self.message_thread_id
+        sent.is_topic_message = self.is_topic_message
         self.replies.append((text, sent))
         return sent
 
@@ -104,8 +120,11 @@ class FakeUpdate:
         sender_chat=None,
         message_id=100,
         thread_id=None,
+        forum=False,
+        topic=False,
     ):
         self.effective_chat = FakeChat(cid, kind)
+        self.effective_chat.is_forum = forum
         self.effective_user = FakeUser(uid, is_bot=is_bot)
         self.effective_message = FakeMessage(self.effective_chat, date, message_id)
         self.effective_message.text = text
@@ -114,6 +133,7 @@ class FakeUpdate:
         self.effective_message.reply_to_message = reply_to
         self.effective_message.sender_chat = sender_chat
         self.effective_message.message_thread_id = thread_id
+        self.effective_message.is_topic_message = topic
 
 
 class FakeManager:
@@ -122,10 +142,12 @@ class FakeManager:
         self.delay = delay
         self.fail = fail
         self.calls = []
+        self.speakers = []
         self.resets = []
         self.status_calls = 0
 
-    def send(self, key, text):
+    def send(self, key, text, *, speaker=None):
+        self.speakers.append(speaker)
         self.calls.append((key, text))
         if self.delay:
             time.sleep(self.delay)
@@ -228,22 +250,13 @@ def future_time(minutes=5):
     )
 
 
-def resolved_time():
-    due = datetime(2026, 12, 31, 14, 32, tzinfo=ZONE).astimezone(timezone.utc)
-    return TimeResult(
-        "resolved",
-        due_utc=due,
-        local=due.astimezone(ZONE),
-        reason="Dauer ab Nachrichtenzeit",
-        candidates=[{"body": "in 15 Minuten"}],
-    )
-
-
 def missing_time(status="missing"):
     return TimeResult(status, reason="keine Zeitangabe")
 
 
-async def run(update, manager, *, stt=None, duckling=None, drafts=None, store=None):
+async def run(
+    update, manager, *, stt=None, duckling=None, drafts=None, store=None, speakers=None
+):
     await _on_update(
         update,
         FakeContext(),
@@ -252,6 +265,8 @@ async def run(update, manager, *, stt=None, duckling=None, drafts=None, store=No
         stt,
         duckling or FakeDuckling(),
         drafts or ReminderDrafts(),
+        store,
+        speakers,
     )
 
 
@@ -274,7 +289,8 @@ class FakeQuery:
         self.answers = 0
         self.edits = []
 
-    async def answer(self):
+    async def answer(self, text=None):
+        self.notice = text
         self.answers += 1
 
     async def edit_message_text(self, text, reply_markup=None):
@@ -293,8 +309,16 @@ class FakeCallbackUpdate:
         self.effective_message = query.message
 
 
-async def run_callback(update, store, drafts):
-    await _on_callback(update, FakeContext(), config(), store, drafts)
+def buttons(sent):
+    markup = sent.reply_markup
+    return [b.callback_data for row in markup.inline_keyboard for b in row] if markup else []
+
+
+def forum_update(text, thread=4, uid=1, **kwargs):
+    return FakeUpdate(
+        text, kind="supergroup", cid=-1001, uid=uid, forum=True, topic=True,
+        thread_id=thread, **kwargs,
+    )
 
 
 class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -316,7 +340,7 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         self.store = ReminderStore(Path(self.tmp.name) / "reminders.sqlite3")
         return self.store
 
-    def make_draft(self, drafts, update, *, due=None, previewed=False):
+    def make_draft(self, drafts, update, *, due=None):
         due = due or future_time().due_utc
         item = drafts.create(
             chat_id=update.effective_chat.id,
@@ -328,9 +352,26 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
             now=datetime.now(timezone.utc),
         )
         drafts.attach_offer(item.token, 777)
-        if previewed:
-            drafts.mark_previewed(item.token)
         return item
+
+    async def click(self, sent, data, store, drafts, *, uid=1, edit_fails=False, context=None):
+        user = FakeUser(uid=uid)
+        query = FakeQuery(sent, user, data, edit_fails=edit_fails)
+        update = FakeCallbackUpdate(query, sent.chat, user)
+        await _on_callback(update, context or FakeContext(), config(), store, drafts)
+        self.assertEqual(query.answers, 1)
+        return query
+
+    async def offer(self, update, store, drafts, *, minutes=5):
+        await run(
+            update, FakeManager(), duckling=FakeDuckling(future_time(minutes)),
+            drafts=drafts, store=store,
+        )
+        sent = update.effective_message.replies[-1][1]
+        self.assertIn("Noch nicht gespeichert.", sent.text)
+        action, token = parse_callback(buttons(sent)[0])
+        self.assertEqual(action, "save")
+        return sent, token
 
     async def test_fast_text_has_no_placeholder_and_no_test_notice(self):
         update = FakeUpdate("Hallo!")
@@ -353,7 +394,12 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         markup = update.effective_message.replies[0][1].markup
         self.assertIsNotNone(markup)
         callback_data = markup.inline_keyboard[0][0].callback_data
-        self.assertEqual(parse_callback(callback_data)[0], "create")
+        action, token = parse_callback(callback_data)
+        self.assertEqual(action, "save")
+        self.assertEqual(
+            buttons(update.effective_message.replies[0][1]),
+            [callback_save(token), callback_edit(token), callback_cancel(token)],
+        )
 
     async def test_notification_with_time_gets_offer(self):
         update = FakeUpdate("Mein Zug fährt morgen um 14 Uhr.")
@@ -408,7 +454,7 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_context_limit_has_clear_error(self):
         update = FakeUpdate("Hallo!")
         manager = FakeManager()
-        manager.send = lambda key, text: (_ for _ in ()).throw(ContextLimitError())
+        manager.send = lambda key, text, *, speaker=None: (_ for _ in ()).throw(ContextLimitError())
         await run(update, manager)
         self.assertIn("Kontext", delivered_text(update))
 
@@ -432,7 +478,9 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(duckling.calls, [])
             self.assertEqual(manager.status_calls, 1 if text == "/status" else 0)
         self.assertIn("Kontextbudget", delivered_text(update))
-        self.assertIn("bestätigte Erinnerungen", delivered_text(update))
+        self.assertIn("Noch nicht gespeichert", delivered_text(update))
+        self.assertIn("🔔 Erinnern", delivered_text(update))
+        self.assertIn("/erinnerungen", delivered_text(update))
 
     async def test_debug_toggle_adds_offer_reason_only_when_enabled(self):
         toggle = FakeUpdate("/debug")
@@ -504,7 +552,11 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         token = parse_callback(markup.inline_keyboard[0][0].callback_data)[1]
         item = drafts.get(token)
         self.assertEqual(item.text, transcript)
-        self.assertEqual(item.message_thread_id, 3)
+        self.assertIsNone(item.message_thread_id)
+        store = self.make_store()
+        sent = update.effective_message.replies[0][1]
+        await self.click(sent, callback_save(token), store, drafts)
+        self.assertEqual(store.find_by_token(token)["text"], transcript)
 
     async def test_original_message_time_is_used_with_delays(self):
         update = FakeUpdate("Erinnere mich in 15 Minuten.", date=MESSAGE_DATE)
@@ -584,149 +636,315 @@ class TelegramFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.status_calls, 1)
         self.assertIn("Kontextbudget", delivered_text(update))
 
-    async def test_group_offer_preview_and_confirm(self):
-        update = FakeUpdate(
-            "@helper Erinnere mich in 15 Minuten an den Kaffee.",
-            kind="group", cid=-1001, uid=1, thread_id=4,
-        )
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
-        markup = update.effective_message.replies[0][1].markup
-        create_data = markup.inline_keyboard[0][0].callback_data
-        sent = update.effective_message.replies[0][1]
-        query = FakeQuery(sent, update.effective_user, create_data)
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
-        preview = query.edits[-1][0]
-        self.assertIn("in dieser Gruppe", preview)
+    async def test_group_preview_then_one_click_saves_in_real_topic(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        update = forum_update("@helper In 15 Minuten Kaffee.")
+        sent, token = await self.offer(update, store, drafts)
+        self.assertIn("in der Gruppe", sent.text)
         self.assertEqual(store.count_open(), 0)
-        confirm_data = query.edits[-1][1].inline_keyboard[0][0].callback_data
-        query.data = confirm_data
-        await run_callback(callback_update, store, drafts)
-        self.assertEqual(store.count_open(), 1)
-        self.assertIn("in der Gruppe", query.message.text)
-        self.assertEqual(store.due(datetime.now(timezone.utc) + timedelta(minutes=10))[0]["message_thread_id"], 4)
+        await self.click(sent, callback_save(token), store, drafts)
+        row = store.find_by_token(token)
+        self.assertEqual(row["message_thread_id"], 4)
+        self.assertEqual(row["chat_id"], -1001)
+        self.assertEqual(row["creator_id"], 1)
+        self.assertEqual(row["text"], "In 15 Minuten Kaffee.")
+        self.assertIn("in der Gruppe", sent.text)
+        self.assertIn("Erinnerung gespeichert", sent.text)
+        self.assertIsNone(sent.reply_markup)
 
-    async def test_confirmation_writes_original_text_after_commit(self):
-        update = FakeUpdate("Kannst du mich in 5min an Bett machen erinnern?", message_id=55)
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+    async def test_group_voice_to_scheduled_delivery_preserves_topic_and_text(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        reply = SimpleNamespace(from_user=SimpleNamespace(id=999))
+        update = forum_update("", uid=2, voice=FakeMedia(), reply_to=reply)
+        transcript = "In fünf Minuten die Wäsche holen."
+        when = future_time()
+        manager, parser = FakeManager(), FakeDuckling(when)
+        await run(
+            update, manager, stt=FakeStt(transcript), duckling=parser,
+            drafts=drafts, store=store,
+        )
+        self.assertEqual(len(manager.calls), 1)
+        self.assertEqual(manager.calls[0][1], transcript)
+        self.assertTrue(manager.speakers[0])
+        self.assertEqual(parser.calls, [(transcript, MESSAGE_DATE, ZONE)])
         sent = update.effective_message.replies[0][1]
-        create_data = sent.markup.inline_keyboard[0][0].callback_data
-        query = FakeQuery(sent, update.effective_user, create_data)
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
-        confirm_data = query.edits[-1][1].inline_keyboard[0][0].callback_data
-        query.data = confirm_data
-        await run_callback(callback_update, store, drafts)
-        rows = store.due(datetime.now(timezone.utc) + timedelta(minutes=10))
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["text"], "Kannst du mich in 5min an Bett machen erinnern?")
-        self.assertIn("Erinnerung gespeichert", query.message.text)
-        self.assertIsNone(query.message.markup)
+        self.assertEqual(store.count_open(), 0)
+        await self.click(sent, buttons(sent)[0], store, drafts, uid=2)
+        self.assertEqual(store.count_open_for(-1001, 4), 1)
+        bot = SimpleNamespace(send_message=AsyncMock())
+        scheduler = ReminderScheduler(bot, store, config())
+        await scheduler.run_once(when.due_utc - timedelta(seconds=1))
+        bot.send_message.assert_not_awaited()
+        await scheduler.run_once(when.due_utc)
+        await scheduler.run_once(when.due_utc + timedelta(seconds=1))
+        bot.send_message.assert_awaited_once_with(
+            chat_id=-1001, message_thread_id=4, text=f"⏰ Erinnerung\n\n{transcript}"
+        )
+        self.assertEqual(store.count_open(), 0)
+
+    async def test_non_topic_reply_thread_is_ignored(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        for forum, topic in ((False, True), (True, False)):
+            update = FakeUpdate(
+                "@helper Kaffee", kind="supergroup", cid=-1001,
+                thread_id=42, forum=forum, topic=topic,
+            )
+            sent, token = await self.offer(update, store, drafts)
+            await self.click(sent, callback_save(token), store, drafts)
+            self.assertIsNone(store.find_by_token(token)["message_thread_id"])
+
+    async def test_confirmation_writes_original_text_once_after_commit(self):
+        text = "Kannst du mich in 5min an Bett machen erinnern?"
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(FakeUpdate(text, message_id=55), store, drafts)
+        await self.click(sent, callback_save(token), store, drafts)
+        self.assertEqual(store.find_by_token(token)["text"], text)
+        self.assertIn("Erinnerung gespeichert", sent.text)
+        self.assertIsNone(sent.reply_markup)
+        success = sent.text
+        await self.click(sent, callback_save(token), store, drafts)
+        self.assertEqual(store.count_open(), 1)
+        self.assertEqual(sent.text, success)
 
     async def test_offer_does_not_write_and_ja_does_not_confirm(self):
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
-        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
+        drafts, store = ReminderDrafts(), self.make_store()
+        await self.offer(FakeUpdate("Erinnere mich in 15 Minuten."), store, drafts)
         self.assertEqual(store.count_open(), 0)
-        ja = FakeUpdate("Ja!")
-        await run(ja, FakeManager(), drafts=drafts)
+        await run(FakeUpdate("Ja!"), FakeManager(), drafts=drafts, store=store)
         self.assertEqual(store.count_open(), 0)
         self.assertEqual(drafts.count(), 1)
 
     async def test_cancel_discards_without_database_change(self):
-        update = FakeUpdate("Erinnere mich in 15 Minuten an den Kaffee.")
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
-        sent = update.effective_message.replies[0][1]
-        create_data = sent.markup.inline_keyboard[0][0].callback_data
-        query = FakeQuery(sent, update.effective_user, create_data)
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
-        cancel_data = query.edits[-1][1].inline_keyboard[0][1].callback_data
-        query.data = cancel_data
-        await run_callback(callback_update, store, drafts)
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(FakeUpdate("In fünf Minuten Kaffee"), store, drafts)
+        await self.click(sent, callback_cancel(token), store, drafts)
+        self.assertIn("nichts gespeichert", sent.text)
+        self.assertIsNone(sent.reply_markup)
+        await self.click(sent, callback_save(token), store, drafts)
         self.assertEqual(store.count_open(), 0)
         self.assertEqual(drafts.count(), 0)
-        self.assertIn("nichts gespeichert", query.message.text)
-        self.assertIsNone(query.message.markup)
 
-    async def test_foreign_group_member_cannot_click_confirm(self):
-        update = FakeUpdate(
-            "@helper Erinnere mich in 15 Minuten an den Kaffee.",
-            kind="group", cid=-1001, uid=1,
-        )
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        await run(update, FakeManager(), duckling=FakeDuckling(future_time()), drafts=drafts)
-        sent = update.effective_message.replies[0][1]
-        create_data = sent.markup.inline_keyboard[0][0].callback_data
-        query = FakeQuery(sent, FakeUser(uid=2), create_data)
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, FakeUser(uid=2))
-        await run_callback(callback_update, store, drafts)
+    async def test_foreign_group_member_cannot_change_draft(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(forum_update("@helper Kaffee"), store, drafts)
+        for data in buttons(sent):
+            for uid in (2, 99):
+                query = await self.click(sent, data, store, drafts, uid=uid)
+                self.assertEqual(query.edits, [])
+        self.assertEqual(drafts.get(token).status, "offered")
+        self.assertEqual(store.count_open(), 0)
+
+    async def test_offer_bound_to_chat_message_and_topic(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(forum_update("@helper Kaffee"), store, drafts)
+        for field, value in (("chat", FakeChat()), ("message_id", -1), ("message_thread_id", 9)):
+            other = copy(sent)
+            setattr(other, field, value)
+            query = await self.click(other, callback_save(token), store, drafts)
+            self.assertEqual(query.edits, [], field)
+            self.assertEqual(store.count_open(), 0, field)
+        self.assertIsNotNone(drafts.get(token))
+
+    async def test_expired_unknown_restart_and_legacy_buttons_do_nothing(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(FakeUpdate("In fünf Minuten Kaffee"), store, drafts)
+        drafts.get(token).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        for data in (callback_save(token), callback_save("unknown"), "r:c:old", "r:y:old"):
+            query = await self.click(sent, data, store, drafts)
+            self.assertEqual(query.edits, [])
+        self.assertEqual(drafts.count(), 0)
+        sent, token = await self.offer(FakeUpdate("In fünf Minuten Tee"), store, drafts)
+        query = await self.click(sent, callback_save(token), store, ReminderDrafts())
         self.assertEqual(query.edits, [])
         self.assertEqual(store.count_open(), 0)
-        self.assertEqual(drafts.count(), 1)
-
-    async def test_expired_and_unknown_buttons_do_nothing(self):
-        update = FakeUpdate("Erinnere mich in 15 Minuten.")
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        item = drafts.create(
-            chat_id=1,
-            user_id=1,
-            message_thread_id=None,
-            source_message_id=1,
-            text="x",
-            due_utc=datetime.now(timezone.utc) + timedelta(minutes=5),
-            now=datetime.now(timezone.utc) - timedelta(minutes=20),
-        )
-        drafts.attach_offer(item.token, 777)
-        query = FakeQuery(FakeSent("alt", update.effective_chat), update.effective_user, callback_create(item.token))
-        query.message.message_id = 777
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
-        self.assertEqual(query.edits, [])
-        self.assertEqual(drafts.count(), 0)
-
-    async def test_unknown_button_after_restart_does_nothing(self):
-        update = FakeUpdate("Erinnere mich in 15 Minuten.")
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        query = FakeQuery(FakeSent("alt", update.effective_chat), update.effective_user, callback_create("unknown"))
-        query.message.message_id = 777
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
-        self.assertEqual(query.edits, [])
 
     async def test_db_error_has_no_success_message(self):
-        update = FakeUpdate("Erinnere mich in 15 Minuten.")
-        drafts = ReminderDrafts()
-        item = self.make_draft(drafts, update, previewed=True)
-        query = FakeQuery(FakeSent("preview", update.effective_chat), update.effective_user, callback_confirm(item.token))
-        query.message.message_id = 777
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        store = FakeStore(fail=True)
-        await run_callback(callback_update, store, drafts)
-        self.assertIn("Speichern fehlgeschlagen", query.message.text)
-        self.assertIsNotNone(drafts.get(item.token))
+        drafts, store = ReminderDrafts(), FakeStore(fail=True)
+        sent, token = await self.offer(FakeUpdate("In fünf Minuten Kaffee"), store, drafts)
+        await self.click(sent, callback_save(token), store, drafts)
+        self.assertIn("Speicherung fehlgeschlagen", sent.text)
+        self.assertNotIn("Erinnerung gespeichert", sent.text)
+        self.assertEqual(drafts.get(token).status, "offered")
+        self.assertIn(callback_save(token), buttons(sent))
+        await self.click(sent, callback_save(token), self.make_store(), drafts)
+        self.assertIn("Erinnerung gespeichert", sent.text)
+        self.assertEqual(self.store.count_open(), 1)
 
     async def test_edit_failure_after_commit_does_not_duplicate(self):
-        update = FakeUpdate("Erinnere mich in 15 Minuten.")
-        drafts = ReminderDrafts()
-        store = self.make_store()
-        item = self.make_draft(drafts, update, previewed=True)
-        query = FakeQuery(FakeSent("preview", update.effective_chat), update.effective_user, callback_confirm(item.token), edit_fails=True)
-        query.message.message_id = 777
-        callback_update = FakeCallbackUpdate(query, update.effective_chat, update.effective_user)
-        await run_callback(callback_update, store, drafts)
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(FakeUpdate("In fünf Minuten Kaffee"), store, drafts)
+        await self.click(sent, callback_save(token), store, drafts, edit_fails=True)
         self.assertEqual(store.count_open(), 1)
         self.assertEqual(drafts.count(), 0)
+        query = await self.click(sent, callback_save(token), store, drafts)
+        self.assertEqual(store.count_open(), 1)
+        self.assertEqual(query.edits, [])
+
+    async def test_text_edit_replaces_buttons_without_changing_deadline(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, old = await self.offer(FakeUpdate("In fünf Minuten Bett machen"), store, drafts)
+        original_message = copy(sent)
+        due, expiry = drafts.get(old).due_utc, drafts.get(old).expires_at
+        await self.click(sent, callback_edit(old), store, drafts)
+        self.assertIn("als Antwort", sent.text)
+        await self.click(sent, callback_save(old), store, drafts)
+        self.assertEqual(store.count_open(), 0)
+        manager, parser = FakeManager(), FakeDuckling()
+        reply = FakeUpdate("Bett machen", reply_to=sent)
+        await run(reply, manager, duckling=parser, store=store, drafts=drafts)
+        self.assertEqual((manager.calls, parser.calls), ([], []))
+        self.assertIn("„Bett machen“", sent.text)
+        action, new = parse_callback(buttons(sent)[0])
+        self.assertEqual(action, "save")
+        self.assertNotEqual(old, new)
+        self.assertIsNone(drafts.get(old))
+        self.assertEqual(drafts.get(new).due_utc, due)
+        self.assertEqual(drafts.get(new).expires_at, expiry)
+        for stale in (callback_save(old), callback_cancel(old), callback_edit(old)):
+            query = await self.click(original_message, stale, store, drafts)
+            self.assertEqual(query.edits, [])
+        self.assertEqual(store.count_open(), 0)
+        self.assertIsNotNone(drafts.get(new))
+        self.assertIn(callback_save(new), buttons(sent))
+        await self.click(sent, callback_save(new), store, drafts)
+        self.assertEqual(store.find_by_token(new)["text"], "Bett machen")
+
+    async def test_edit_requires_matching_user_message_and_topic(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(forum_update("@helper Kaffee"), store, drafts)
+        await self.click(sent, callback_edit(token), store, drafts)
+        other = FakeSent("Andere Nachricht", sent.chat)
+        for reply in (
+            forum_update("Fremd", uid=2, reply_to=sent),
+            forum_update("Falsches Thema", thread=8, reply_to=sent),
+            forum_update("Andere Antwort", reply_to=other),
+        ):
+            await run(reply, FakeManager(), store=store, drafts=drafts)
+            self.assertEqual(drafts.get(token).text, "Kaffee")
+            self.assertEqual(drafts.get(token).status, "editing")
+        await run(forum_update("Tee", reply_to=sent), FakeManager(), store=store, drafts=drafts)
+        self.assertIn("„Tee“", sent.text)
+        self.assertEqual(store.count_open(), 0)
+
+    async def test_reset_as_reply_is_a_command_and_only_clears_own_topic(self):
+        drafts, store = ReminderDrafts(), self.make_store()
+        sent, token = await self.offer(forum_update("@helper Kaffee"), store, drafts)
+        _, other = await self.offer(forum_update("@helper Tee", thread=8), store, drafts)
+        _, foreign = await self.offer(forum_update("@helper Tee", uid=2), store, drafts)
+        await self.click(sent, callback_edit(token), store, drafts)
+        manager = FakeManager()
+        await run(forum_update("/reset", reply_to=sent), manager, store=store, drafts=drafts)
+        self.assertEqual([key.thread_id for key in manager.resets], [4])
+        self.assertIsNone(drafts.get(token))
+        self.assertIsNotNone(drafts.get(other))
+        self.assertIsNotNone(drafts.get(foreign))
+
+    async def test_same_name_group_speakers_are_stable_and_parser_sees_no_label(self):
+        speakers, manager, parser = SpeakerRegistry(), FakeManager(), FakeDuckling()
+        for uid in (1, 2, 1):
+            update = forum_update("@helper Hallo", uid=uid)
+            await run(update, manager, speakers=speakers, duckling=parser)
+        first, second, again = manager.speakers
+        self.assertTrue(first and second)
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, second)
+        self.assertEqual(len({key for key, _ in manager.calls}), 1)
+        self.assertEqual([text for text, _, _ in parser.calls], ["Hallo"] * 3)
+        await run(FakeUpdate("Hallo"), manager, speakers=speakers)
+        self.assertIsNone(manager.speakers[-1])
+
+    async def test_overview_paging_only_shows_open_rows_in_current_topic(self):
+        store, drafts = self.make_store(), ReminderDrafts()
+        for i in range(OVERVIEW_PAGE_SIZE + 1):
+            item = self.make_draft(drafts, forum_update(""), due=future_time(i + 1).due_utc)
+            item.text = f"Eintrag {i}"
+            store.add(item)
+        for source in (forum_update("", thread=8), FakeUpdate("")):
+            item = self.make_draft(drafts, source)
+            item.text = "Falscher Bereich"
+            store.add(item)
+        item = self.make_draft(drafts, forum_update(""))
+        item.text = "Versendet"
+        store.mark_sent(store.add(item), datetime.now(timezone.utc))
+        update, manager, parser = forum_update("/erinnerungen@helper"), FakeManager(), FakeDuckling()
+        await run(update, manager, duckling=parser, store=store, drafts=drafts)
+        self.assertEqual((manager.calls, parser.calls), ([], []))
+        sent = update.effective_message.replies[0][1]
+        self.assertIn("Seite 1/2", sent.text)
+        self.assertIn("Eintrag 0", sent.text)
+        self.assertNotIn(f"Eintrag {OVERVIEW_PAGE_SIZE}", sent.text)
+        self.assertIn(callback_list(1), buttons(sent))
+        await self.click(sent, callback_list(1), store, drafts)
+        self.assertIn("Seite 2/2", sent.text)
+        self.assertIn(f"Eintrag {OVERVIEW_PAGE_SIZE}", sent.text)
+        self.assertNotIn("Eintrag 0", sent.text)
+        self.assertIn(callback_list(0), buttons(sent))
+        await self.click(sent, callback_list(0), store, drafts)
+        self.assertIn("Seite 1/2", sent.text)
+        self.assertNotIn("Falscher Bereich", sent.text)
+        self.assertNotIn("Versendet", sent.text)
+
+    async def test_delete_requires_own_confirmation_and_allows_cancellation(self):
+        store, drafts = self.make_store(), ReminderDrafts()
+        own = store.add(self.make_draft(drafts, forum_update("")))
+        other = store.add(self.make_draft(drafts, forum_update("", uid=2)))
+        for cancel in (True, False):
+            update = forum_update("/erinnerungen@helper")
+            await run(update, FakeManager(), store=store, drafts=drafts)
+            sent = update.effective_message.replies[0][1]
+            self.assertIn(callback_delete(own), buttons(sent))
+            self.assertNotIn(callback_delete(other), buttons(sent))
+            await self.click(sent, callback_delete(own), store, drafts)
+            self.assertIn("Erinnerung löschen?", sent.text)
+            self.assertIsNotNone(store.get(own))
+            self.assertIn(callback_delete_confirm(own), buttons(sent))
+            self.assertIn(callback_delete_cancel(own), buttons(sent))
+            for data in buttons(sent):
+                query = await self.click(sent, data, store, drafts, uid=2)
+                self.assertEqual(query.edits, [])
+            if cancel:
+                await self.click(sent, callback_delete_cancel(own), store, drafts)
+                self.assertIn("abgebrochen", sent.text)
+                self.assertIsNotNone(store.get(own))
+            else:
+                await self.click(sent, callback_delete_confirm(own), store, drafts)
+                self.assertIn("Erinnerung gelöscht", sent.text)
+                self.assertIsNone(store.get(own))
+            self.assertIsNotNone(store.get(other))
+
+    async def test_delete_confirmation_reports_delivery_race(self):
+        store, drafts = self.make_store(), ReminderDrafts()
+        own = store.add(self.make_draft(drafts, forum_update("")))
+        update = forum_update("/erinnerungen@helper")
+        await run(update, FakeManager(), store=store, drafts=drafts)
+        sent = update.effective_message.replies[0][1]
+        await self.click(sent, callback_delete(own), store, drafts)
+
+        class DeliveringScheduler:
+            async def delete_reminder(self, reminder_id, chat_id, user_id, thread_id):
+                store.mark_sent(reminder_id, datetime.now(timezone.utc))
+                return False
+
+        context = FakeContext()
+        context.bot_data = {"reminder_scheduler": DeliveringScheduler()}
+        await self.click(
+            sent, callback_delete_confirm(own), store, drafts, context=context
+        )
+        self.assertIn("bereits zugestellt", sent.text)
+        self.assertIsNotNone(store.get(own))
+
+    async def test_delete_confirmation_requires_the_matching_preview(self):
+        store, drafts = self.make_store(), ReminderDrafts()
+        own = store.add(self.make_draft(drafts, FakeUpdate("")))
+        update = FakeUpdate("/erinnerungen")
+        await run(update, FakeManager(), store=store, drafts=drafts)
+        sent = update.effective_message.replies[0][1]
+        await self.click(sent, callback_delete_confirm(own), store, drafts)
+        self.assertIsNotNone(store.get(own))
+        await self.click(sent, callback_delete(own), store, drafts)
+        await self.click(sent, callback_delete_cancel(own), store, drafts)
+        await self.click(sent, callback_delete_confirm(own), store, drafts)
+        self.assertIsNotNone(store.get(own))
 
     async def test_two_drafts_are_independent(self):
         drafts = ReminderDrafts()
